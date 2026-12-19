@@ -101,6 +101,7 @@ export {
 } from './StylizedArtLibrary.ts'
 
 export { hasStylizedShader } from './stylizedShader.ts'
+export { PaintedSky } from './PaintedSky.ts'
 
 export {
   ART_SHADOW_ATTRIBUTE,
@@ -126,6 +127,7 @@ export type {
 
 export {
   ATMOSPHERE_REVISION,
+  MeadowLights,
   SURFACE_WEATHER_RESPONSE,
   WEATHER_ROUGHNESS_DROP_MAX,
   WEATHER_ROUGHNESS_FLOOR,
@@ -180,6 +182,7 @@ export {
   buildHarness,
   buildHead,
   buildHeadgear,
+  buildHeroCape,
   buildIllustratedArm,
   buildIllustratedBoot,
   buildIllustratedBowString,
@@ -304,6 +307,7 @@ export {
   deadfallGeometry,
   displaceSeamless,
   fencePanelParts,
+  firSprays,
   gateParts,
   groundCoverGeometry,
   haystackParts,

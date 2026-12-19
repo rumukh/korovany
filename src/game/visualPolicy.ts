@@ -9,7 +9,7 @@ import {
 // Legacy and lower tiers remain available for explicit diagnostic comparisons.
 export const VISUAL_PREVIEW_AVAILABLE: boolean = true
 export const LEGACY_VISUAL_REVISION = 'legacy-f36ee7c'
-export const ENHANCED_VISUAL_REVISION = 'illustrated-v1'
+export const ENHANCED_VISUAL_REVISION = 'illustrated-v2'
 
 export interface VisualRenderPolicy {
   readonly scale: number

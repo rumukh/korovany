@@ -10,6 +10,7 @@ import {
   type ArtEnvironmentUniforms,
   type ArtMapping,
   type ArtShaderFeatures,
+  type LandscapeDetail,
   type StylizedPresentationEnvironment,
 } from './ArtPresentation.ts'
 import {
@@ -109,6 +110,7 @@ export interface StylizedMaterialOptions {
   name?: string
   mapping?: ArtMapping
   metersPerRepeat?: number
+  detail?: LandscapeDetail
   attributes?: ArtAttributeLayout
 }
 
@@ -478,8 +480,14 @@ export class StylizedArtLibrary {
     const metersPerRepeat = options.metersPerRepeat ?? 1
     if (!['uv', 'world-xz', 'world-triplanar'].includes(mapping) ||
         !Number.isFinite(metersPerRepeat) || metersPerRepeat <= 0) throw new RangeError('Invalid art material mapping')
-    if (!this.enhanced && (mapping !== 'uv' || Object.values(options.attributes ?? {}).some(Boolean))) {
+    if (!this.enhanced && (options.detail || mapping !== 'uv' || Object.values(options.attributes ?? {}).some(Boolean))) {
       throw new Error('Enhanced art attributes require the explicit enhanced library')
+    }
+    if ((options.detail === 'track' || options.detail === 'meadow') && !options.map) {
+      throw new Error('Tracks and meadow swatches require a texture with UVs')
+    }
+    if (options.detail === 'meadow' && !options.attributes?.wind) {
+      throw new Error('Meadow swatches require the wind layout')
     }
     const preset = SURFACE_PRESETS[options.surface]
     const material = new THREE.MeshStandardMaterial({
@@ -507,7 +515,7 @@ export class StylizedArtLibrary {
       rimPower: preset.rimPower,
       weatherResponse: SURFACE_WEATHER_RESPONSE[options.surface],
       weatherEligible: options.surface !== 'water' && options.surface !== 'glow' && !options.attributes?.water,
-    }, { enhanced: this.enhanced, attributes: options.attributes ?? {}, mapping, metersPerRepeat })
+    }, { enhanced: this.enhanced, attributes: options.attributes ?? {}, mapping, metersPerRepeat, detail: options.detail })
     return material
   }
 

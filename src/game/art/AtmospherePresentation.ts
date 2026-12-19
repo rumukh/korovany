@@ -1,8 +1,9 @@
 import * as THREE from 'three'
+import { createArtStream } from './ArtRandom.ts'
 import { ART_WEATHER_ATTRIBUTE, type StylizedAtmosphere } from './ArtPresentation.ts'
 import type { StylizedSurface } from './StylizedArtLibrary.ts'
 
-export const ATMOSPHERE_REVISION = 'gfx-05-atmosphere-1'
+export const ATMOSPHERE_REVISION = 'painted-sky-2'
 export const WEATHER_ROUGHNESS_DROP_MAX = 0.3
 export const WEATHER_VALUE_DROP_MAX = 0.22
 export const WEATHER_ROUGHNESS_FLOOR = 0.35
@@ -50,7 +51,6 @@ export function createAtmospherePresentation(): MutableAtmosphere {
   }
 }
 
-/** Technical preview defaults, not the final joined-character/world art grade. */
 export function writeAtmospherePresentation(
   target: MutableAtmosphere,
   color: THREE.Color,
@@ -86,4 +86,69 @@ export function sampleAtmosphereOpacity(profile: StylizedAtmosphere, depth: numb
 
 export function weatheredRoughness(dry: number, drop: number, wetness: number): number {
   return Math.max(Math.min(dry, WEATHER_ROUGHNESS_FLOOR), dry - Math.min(WEATHER_ROUGHNESS_DROP_MAX, Math.max(0, drop)) * unit(wetness))
+}
+
+/** A single recycled volume of sunlit seeds by day and fireflies at dusk. */
+export class MeadowLights extends THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial> {
+  constructor() {
+    const stream = createArtStream(178, 'meadow-lights')
+    const points = new Float32Array(176 * 3)
+    for (let i = 0; i < points.length; i += 3) {
+      points[i] = stream.range(-16, 16)
+      points[i + 1] = stream.range(.4, 5.4)
+      points[i + 2] = stream.range(-16, 16)
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(points, 3))
+    const material = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: {
+        time: { value: 0 }, night: { value: 0 },
+        drift: { value: new THREE.Vector2() },
+      },
+      vertexShader: /* glsl */ `
+        uniform float time, night;
+        uniform vec2 drift;
+        varying float vGlow;
+        void main() {
+          float phase = float( gl_VertexID ) * 2.39996;
+          vec2 wave = vec2( cos( .57 * time + phase ), sin( .42 * time + 3.0 * phase ) );
+          vec2 p = mod( position.xz - modelMatrix[3].xz + 16.0 + wave * .71 + drift * time, 32.0 ) - 16.0;
+          float height = position.y * ( 1.0 - .59 * night ) + wave.y * .23;
+          vec4 view = modelViewMatrix * vec4( p.x, height, p.y, 1 );
+          float pulse = .5 + .5 * sin( phase + time * ( 1.13 + .34 * sin( phase ) ) );
+          vGlow = ( .13 + .87 * pulse * pulse ) * ( 1.0 - smoothstep( 12., 16., length( p ) ) ) *
+            smoothstep( 2., 7., -view.z );
+          gl_Position = projectionMatrix * view;
+          gl_PointSize = clamp( ( 78.0 + 123.0 * night ) / max( 1., -view.z ), 2.0, 24.0 );
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float night;
+        varying float vGlow;
+        void main() {
+          float r = 2.0 * length( gl_PointCoord - .5 );
+          float light = exp( -18.0 * r * r ) + night * .24 * exp( -3.6 * r * r );
+          vec3 glow = mix( vec3( 1., .83, .32 ), vec3( .82, 1., .21 ), night );
+          gl_FragColor = vec4( glow * ( 1.05 + 1.32 * night ), vGlow * light );
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    })
+    super(geometry, material)
+    this.name = 'meadow-lights'
+    this.frustumCulled = false
+    this.visible = false
+  }
+
+  update(time: number, night: number, wind: THREE.Vector2, density: number): void {
+    const count = Math.floor(this.geometry.getAttribute('position').count * density)
+    this.geometry.setDrawRange(0, count)
+    this.visible = count > 0
+    const { uniforms } = this.material
+    uniforms.time.value = time
+    uniforms.night.value = night
+    uniforms.drift.value.copy(wind).multiplyScalar(.23)
+  }
 }

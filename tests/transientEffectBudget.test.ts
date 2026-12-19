@@ -152,13 +152,8 @@ test('real engine collection reconciles every owned transient category under H44
   }
 })
 
-test('production sky and zero-opacity stars reserve two draws before crowded transients without budgeting off-view clouds', () => {
+test('enhanced clouds share the sky draw and stars reserve a second draw before crowded transients', () => {
   const f = engineFixture('high')
-  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const context = { createLinearGradient: () => ({ addColorStop() {} }), fillRect() {}, fillStyle: '', globalAlpha: 1 }
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true, value: { createElement: () => ({ width: 0, height: 0, getContext: () => context }) },
-  })
   const scene = new THREE.Scene()
   const budget = f.engine.transientBudget as TransientEffectBudget
   const camera = new THREE.PerspectiveCamera(56, 1920 / 1080, 0.1, 240)
@@ -170,7 +165,9 @@ test('production sky and zero-opacity stars reserve two draws before crowded tra
     palette: { worldSky: new THREE.Color(0xa0b8c8), bg: new THREE.Color(0x303030),
       worldHorizon: new THREE.Color(0xb0c0c8), worldSun: new THREE.Color(0xffdfaf), worldFog: new THREE.Color(0xa0b0c0) },
     dayNightKeyframes: { day: { skyTint: new THREE.Color(1, 1, 1) } },
-    generatedTextures: new Map(), cloudBaseColor: new THREE.Color(), clouds: [],
+    elapsed: 20, nightFactor: 0, weatherEnabled: true, wind: { direction: new THREE.Vector2(1, 0) },
+    onGround: false, groundHeightAt: () => 3,
+    artEnvironment: { snow: 0, rain: 0 }, clouds: [],
   })
   try {
     f.engine.createAtmosphere()
@@ -190,15 +187,20 @@ test('production sky and zero-opacity stars reserve two draws before crowded tra
     assert.equal(sky.visible, true)
     assert.equal(f.engine.stars.visible, true)
     assert.equal(f.pool.mesh.visible, true)
+    assert.equal(f.engine.meadowLights.visible, false, 'pollen gives way to crowded combat cues')
+    assert.equal(f.engine.meadowLights.position.y, 3, 'the whole meadow must not jump with the player')
     const environmentSources: THREE.Object3D[] = []
     f.engine.atmosphereRoot.traverse((source: THREE.Object3D) => environmentSources.push(source))
     assert.equal(environmentSources.filter((source) => source.userData.transientCategory === 'environment').length, 2)
-    assert.ok(f.engine.clouds.every(({ group }: { group: THREE.Group }) =>
-      group.children.every((cloud) => cloud.visible)), 'off-view clouds are not hidden just to fit an invented reserve')
+    assert.equal(f.engine.clouds.length, 0, 'a second set of transparent cloud puffs would double-draw the new sky')
+    assert.ok(f.engine.sunDisc.visible && f.engine.moonDisc.visible, 'off-view discs remain available when the player turns')
     budget.restore()
+    assert.equal(f.engine.meadowLights.visible, true)
     const inventory = f.engine.getTransientEffectInventory()
     assert.ok(inventory.sources.includes(sky) && inventory.sources.includes(f.engine.stars))
-    assert.ok(inventory.sources.includes(f.engine.clouds[0].group.children[0]), 'retained off-view backing is still inventoried')
+    assert.ok(inventory.sources.includes(f.engine.meadowLights))
+    assert.ok(inventory.sources.includes(f.engine.sunDisc) && inventory.sources.includes(f.engine.moonDisc),
+      'retained off-view backing is still inventoried')
 
     // Without the reservation, a saturated 44-draw transient allowance misses the two real environment submissions.
     const missed = new TransientEffectBudget()
@@ -211,7 +213,9 @@ test('production sky and zero-opacity stars reserve two draws before crowded tra
 
     f.engine.flames.push(new THREE.Mesh(new THREE.ConeGeometry(0.4, 1, 6), new THREE.MeshBasicMaterial()))
     scene.add(f.engine.flames[0])
+    f.engine.weatherEnabled = false
     f.engine.prepareTransientEffects()
+    assert.equal(f.engine.meadowLights.visible, false, 'weather-off removes the particle layer before budgeting')
     budget.apply()
     assert.equal(budget.snapshot().reservedEnvironmentDrawUpperBound, 3)
     assert.equal(budget.snapshot().admittedDrawUpperBound, 44)
@@ -227,9 +231,6 @@ test('production sky and zero-opacity stars reserve two draws before crowded tra
     })
     for (const geometry of geometries) geometry.dispose()
     for (const material of materials) material.dispose()
-    for (const texture of f.engine.generatedTextures.values()) texture.dispose()
-    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
-    else Reflect.deleteProperty(globalThis, 'document')
     f.dispose()
   }
 })

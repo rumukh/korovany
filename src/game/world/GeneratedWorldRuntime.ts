@@ -6,6 +6,9 @@ import {
   hashUnit,
   createArtStream,
   artNoiseSeed,
+  artVariation,
+  firSprays,
+  propPart,
   transformParts,
   validateArtGeometry,
   ART_WATER_ATTRIBUTE,
@@ -25,7 +28,8 @@ import {
   WORLD_PAVING_METRES,
   createWorldSurfaceSample,
 } from './WorldSurfaceField.ts'
-import { createFoundationContactGeometry, createWorldPavingGeometry } from './WorldSurfaceGeometry.ts'
+import { createFoundationContactGeometry, createTerrainProjector, createWorldPavingGeometry } from './WorldSurfaceGeometry.ts'
+import { createMeadow, createMeadowAtlas, createTuftGeometry } from './Meadow.ts'
 import { collectWorldArtInventory, type WorldVisualInventory } from './WorldArtInventory.ts'
 import {
   LegacySightRegistry,
@@ -222,6 +226,7 @@ interface SharedMaterials {
   water: THREE.MeshStandardMaterial
   waterContact: THREE.MeshStandardMaterial | null
   paving: THREE.MeshStandardMaterial | null
+  meadow: THREE.MeshStandardMaterial | null
   /**
    * The prop family. Every world object built by `PropKit` bakes its colour into
    * the vertices, so one material per *surface* covers the whole world instead of
@@ -501,6 +506,12 @@ export class GeneratedWorldRuntime implements GeneratedWorldRuntimeContract {
 
   sampleHeight(x: number, z: number): number {
     return this.terrain.sampleHeight(x, z)
+  }
+
+  /** Presentation only. There is no supporting mesh outside the streamed neighbourhood. */
+  projectGroundMarker(x: number, z: number, normal: THREE.Vector3): number | undefined {
+    const region = this.terrain.getRegionAt(x, z)
+    return region && this.sceneRegions.get(region.id)?.projectToTerrain(x, z, normal)
   }
 
   sampleNormal(x: number, z: number): Point3 {
@@ -888,6 +899,9 @@ export class GeneratedWorldRuntime implements GeneratedWorldRuntimeContract {
         }
         this.focusRegionId = region.id
         this.regions.update(this.streamingCentre.centre ?? region.id, deltaSeconds)
+        if (this.materials.meadow) {
+          for (const runtime of this.sceneRegions.values()) runtime.updateMeadowVisibility(update.focus)
+        }
         // Discovery stays "the square you step into", in the order you step into it.
         this.regions.markDiscovered(region.id)
       } else if (this.currentRegionId) {
@@ -1042,6 +1056,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
   readonly id: RegionId
   readonly blueprint: RegionBlueprint
   readonly root: THREE.Group
+  projectToTerrain!: ReturnType<typeof createTerrainProjector>
 
   private readonly context: SceneRegionRuntimeContext
   private readonly runtime: RegionRuntime
@@ -1061,6 +1076,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
     groundAt: (x: number, z: number) => number
   }> = []
   private readonly siteClearings: Array<{ x: number; z: number; radius: number }> = []
+  private readonly meadowPatches: THREE.InstancedMesh[] = []
   private readonly cosmeticDressing: Array<{
     mesh: THREE.InstancedMesh
     maximumCount: number
@@ -1116,6 +1132,8 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
       this.createFoundationContacts()
       this.createPaving()
       this.createWaterContacts()
+      this.createMeadowCover()
+      this.createFirGroves()
       this.registerPresentation()
       if (this.context.presentation && this.context.style.outlineDressing) this.setOutlineDressing(true)
       this.root.traverse((object) => { object.userData.visualSubsystem = 'world' })
@@ -1146,6 +1164,14 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
 
   update(deltaSeconds: number): void {
     this.runtime.update(deltaSeconds)
+  }
+
+  updateMeadowVisibility(focus: Point2): void {
+    for (const mesh of this.meadowPatches) {
+      const { center, radius } = mesh.boundingSphere!
+      // Beyond the shader's 46 m fade, with room for the full portrait camera boom.
+      mesh.visible = mesh.count > 0 && (center.x - focus.x) ** 2 + (center.z - focus.z) ** 2 < (radius + 62) ** 2
+    }
   }
 
   extractDelta(): RegionDelta {
@@ -1287,6 +1313,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
       this.context.style.terrainResolution,
     )
     this.geometries.add(geometry)
+    this.projectToTerrain = createTerrainProjector(geometry, this.context.normalizedRegion.bounds)
     if (this.context.surfaces) this.paintSurface(geometry, 'terrain')
     const biome = this.blueprint.biome
     const mesh = new THREE.Mesh(
@@ -1601,14 +1628,17 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
         receiveShadow: true,
         name: `site-body:${site.id}:${placement.id}`,
       })
+      let canonicalWindows: THREE.BufferGeometry | undefined
       if (this.context.legacySight) {
         for (const [index, detail] of (['near', 'far'] as const).entries()) {
           const asset = this.acquireProp({ ...request, detail, tactile: false })
           this.legacyGeometry.set(String(lod.levels[index].object.id), asset.surfaces[0].geometry)
+          if (detail === 'near') canonicalWindows = asset.surfaces.find((entry) => entry.surface === 'glow')?.geometry
         }
       }
       if (this.context.policy?.mode === 'enhanced') {
         lod.levels[1].distance *= this.context.policy.lod.distanceScale
+        if (placement.spec.crenellated && this.context.policy.quality === 'high') lod.levels[1].distance *= 1.6
         lod.levels[1].hysteresis = this.context.policy.lod.hysteresis
       }
       buildingGroup.add(lod)
@@ -1620,6 +1650,10 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
         windows.castShadow = false
         windows.receiveShadow = false
         windows.userData.noComicOutline = true
+        if (this.context.legacySight) {
+          if (!canonicalWindows) throw new Error('Canonical building has no window geometry')
+          this.legacyGeometry.set(String(windows.id), canonicalWindows)
+        }
         // Parented to the *near* level, not to the building group. The far level has
         // no openings, so a sibling glow mesh would leave lit windows hanging in the
         // air once the LOD swapped.
@@ -2024,13 +2058,10 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
     asset: PropAsset,
     entries: readonly DressingPlacement[],
     name: string,
+    material = placement.request?.kind === 'rock' ? this.context.materials.propRock
+      : this.propSurfaceMaterial(asset.surfaces[0].surface),
   ): THREE.InstancedMesh {
-    const mesh = new THREE.InstancedMesh(
-      asset.surfaces[0].geometry,
-      placement.request?.kind === 'rock' ? this.context.materials.propRock
-        : this.propSurfaceMaterial(asset.surfaces[0].surface),
-      entries.length,
-    )
+    const mesh = new THREE.InstancedMesh(asset.surfaces[0].geometry, material, entries.length)
     mesh.name = name
     mesh.userData.generatedDressingRegionId = this.id
     mesh.userData.presentationDressingKind = placement.request?.kind ?? 'reeds'
@@ -2137,6 +2168,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
         : center.z + (leg.edge.z - center.z) * along
       if (x < bounds.minX + 1 || x > bounds.maxX - 1) continue
       if (z < bounds.minZ + 1 || z > bounds.maxZ - 1) continue
+      if (this.context.surfaces?.onBridge(x, z, .75)) continue
       if (this.isInsideSiteClearing(x, z)) continue
       placements.push({
         index: placements.length,
@@ -2248,10 +2280,62 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
     return true
   }
 
+  private createFirGroves(): void {
+    if (this.context.policy?.mode !== 'enhanced' || this.context.policy.quality === 'low') return
+    const { bounds } = this.context.normalizedRegion
+    const world = this.context.terrain.bounds
+    const trees: DressingPlacement[] = []
+    const art = artVariation(this.context.blueprint.seed, `fir-groves:${this.id}`)
+    const forest = this.blueprint.biome === 'forest'
+    const plant = (x: number, z: number, scale: number) => {
+      if (x < bounds.minX || z < bounds.minZ || x >= bounds.maxX || z >= bounds.maxZ) return
+      if (!this.canPlaceGroundCover(x, z) || coversSpawn(x, z, 1.2, this.spawnAnchors())) return
+      trees.push({ x, z, scale, rotation: art.angle(), index: trees.length })
+    }
+    for (let i = 0; i < (forest ? 17 : 5); i++) {
+      const x = art.range(bounds.minX, bounds.maxX), z = art.range(bounds.minZ, bounds.maxZ)
+      for (let j = 0; j < 6; j++) plant(x + art.signed(6), z + art.signed(6), art.range(.46, forest ? 1.42 : 1))
+    }
+    // A forest fringe at the edge of the finite map, not a new walkable region.
+    for (let i = 0; i < 22; i++) {
+      const x = art.range(bounds.minX, bounds.maxX), z = art.range(bounds.minZ, bounds.maxZ)
+      const inset = art.range(.25, 4.6), scale = art.range(.6, 1.66)
+      if (bounds.minX === world.minX) plant(bounds.minX + inset, z, scale)
+      if (bounds.maxX === world.maxX) plant(bounds.maxX - inset, z, scale)
+      if (bounds.minZ === world.minZ) plant(x, bounds.minZ + inset, scale)
+      if (bounds.maxZ === world.maxZ) plant(x, bounds.maxZ - inset, scale)
+    }
+    if (!trees.length) return
+    const asset = this.acquireComposite('young-fir', ['foliage'], () =>
+      [propPart(firSprays(artVariation(803, 'young-fir')), 'foliage')])
+    const name = `dressing-cosmetic:fir-grove:${this.id}`
+    const mesh = this.createDressingMesh({ scale: 1, verticalStretch: 1, baseLift: -.11 }, asset, trees,
+      name, this.context.materials.groundCover[this.blueprint.biome])
+    mesh.userData.presentationDressingKind = 'undergrowth'
+    this.root.add(mesh)
+    this.registerCosmeticDressing(mesh, trees.length)
+    this.runtime.ownProp(name)
+  }
+
+  private createMeadowCover(): void {
+    const { materials, surfaces, normalizedRegion, blueprint, policy } = this.context
+    if (!materials.meadow || !surfaces) return
+    const geometry = createTuftGeometry()
+    this.geometries.add(geometry)
+    const patches = createMeadow(blueprint.seed, normalizedRegion, this.projectToTerrain, surfaces,
+      geometry, materials.meadow, policy?.quality === 'high', (x, z) => this.isInsideSiteClearing(x, z))
+    for (const mesh of patches) {
+      this.root.add(mesh)
+      this.meadowPatches.push(mesh)
+      this.registerCosmeticDressing(mesh, mesh.count)
+    }
+  }
+
   private createGroundCover(): void {
     const biome = this.blueprint.biome
     const profile = GROUND_COVER_COUNTS[biome]
     for (const kind of GROUND_COVER_KINDS) {
+      if (this.context.materials.meadow && (kind === 'grass' || kind === 'flower')) continue
       const placements = this.collectGroundCoverPlacements(
         kind,
         profile[kind],
@@ -2426,8 +2510,8 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
     const colors = new Float32Array(position.count * 3)
     const water = kind === 'water' ? new Float32Array(position.count * 4) : null
     const color = new THREE.Color()
-    const shallow = new THREE.Color(0x738e85)
-    const deep = new THREE.Color(0x365e65)
+    const shallow = new THREE.Color(0x62c6b5)
+    const deep = new THREE.Color(0x176780)
     const sample = createWorldSurfaceSample()
     for (let index = 0; index < position.count; index++) {
       const x = position.getX(index), z = position.getZ(index)
@@ -2436,7 +2520,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
         color.copy(deep).lerp(shallow, sample.shore * 0.7)
         water.set([sample.flowX, sample.flowZ, sample.shore, sample.visualWaterDepth], index * 4)
       } else if (kind === 'road') {
-        field.writePavingColor(x, z, color)
+        field.writeTrackColor(x, z, color)
       } else field.writeGroundColor(x, z, color)
       colors.set([color.r, color.g, color.b], index * 3)
     }
@@ -2542,6 +2626,7 @@ class SceneRegionRuntime implements ManagedRegionRuntime {
     }
     this.propAssets.length = 0
     this.cosmeticDressing.length = 0
+    this.meadowPatches.length = 0
     this.siteClearings.length = 0
     this.structuralDecorationCount = 0
     this.maxCosmeticDecorationCount = 0
@@ -2701,7 +2786,7 @@ function createSharedMaterials(
   )
   const enhancedGround = enhanced ? textured(
     'generated-ground-detail', 0xffffff, 'dirt', 1, 1, 'ground',
-    { vertexColors: true, mapping: 'world-xz', metersPerRepeat: WORLD_DETAIL_METRES, roughness: 0.95 },
+    { vertexColors: true, mapping: 'world-xz', metersPerRepeat: WORLD_DETAIL_METRES, roughness: 0.95, detail: 'grassland' },
   ) : null
   const terrain = createZoneMaterialRecord((zone) => enhancedGround ??
     textured(
@@ -2720,7 +2805,7 @@ function createSharedMaterials(
   const roadBase = palette.road ?? 0x70553b
   const road = enhancedGround ? stylized('ground', {
     color: 0xffffff, map: enhancedGround.map, vertexColors: true, mapping: 'world-xz',
-    metersPerRepeat: WORLD_DETAIL_METRES, roughness: 0.95, name: 'generated-road-detail',
+    metersPerRepeat: WORLD_DETAIL_METRES, roughness: 0.95, name: 'generated-road-detail', detail: 'track',
   }) : textured(
     'generated-road',
     roadBase,
@@ -2738,8 +2823,10 @@ function createSharedMaterials(
     'generated-water',
     enhanced ? 0xffffff : waterBase,
     'water',
-    5,
-    2,
+    // The enhanced map repeats in world XZ. Its ribbon UV must still span
+    // exactly one bank-to-bank interval for the foam and shoreline cutout.
+    enhanced ? 1 : 5,
+    enhanced ? 1 : 2,
     'water',
     {
       roughness: 0.28,
@@ -2767,7 +2854,7 @@ function createSharedMaterials(
     textures.push(map)
     paving = stylized('ground', {
       color: 0xffffff, map, vertexColors: true, mapping: 'world-xz',
-      metersPerRepeat: WORLD_PAVING_METRES, roughness: 0.93,
+      metersPerRepeat: WORLD_PAVING_METRES, roughness: 0.93, detail: 'cobbles',
     })
     setGroundOverlayDepth(paving, PAVING_OVERLAY_LAYER)
   }
@@ -2781,11 +2868,11 @@ function createSharedMaterials(
     vertexColors: true,
     flatShading: false,
     name: 'generated-prop',
-    ...(enhanced ? { attributes: { surfaceResponse: true, weatherResponse: true } } : {}),
+    ...(enhanced ? { detail: 'timber', attributes: { surfaceResponse: true, weatherResponse: true } } : {}),
   })
   const propRock = enhanced ? textured(
     'generated-rock-detail', 0xffffff, 'scree', 1, 1, 'stone',
-    { vertexColors: true, mapping: 'world-triplanar', metersPerRepeat: WORLD_DETAIL_METRES,
+    { vertexColors: true, mapping: 'world-triplanar', metersPerRepeat: WORLD_DETAIL_METRES, detail: 'rock',
       attributes: { surfaceResponse: true, weatherResponse: true } },
   ) : prop
   const propFoliage = stylized('foliage', {
@@ -2793,7 +2880,7 @@ function createSharedMaterials(
     vertexColors: true,
     flatShading: false,
     name: 'generated-prop-foliage',
-    ...(enhanced ? { attributes: { surfaceResponse: true, wind: true, weatherResponse: true } } : {}),
+    ...(enhanced ? { detail: 'canopy', attributes: { surfaceResponse: true, wind: true, weatherResponse: true } } : {}),
   })
   const propCloth = stylized('cloth', {
     color: 0xffffff,
@@ -2812,6 +2899,7 @@ function createSharedMaterials(
     emissive: 0xffb066,
     emissiveIntensity: 0.6,
     name: 'generated-prop-glow',
+    ...(enhanced ? { detail: 'lantern' } : {}),
   })
   const groundCover = createZoneMaterialRecord((zone) =>
     stylized('foliage', {
@@ -2821,15 +2909,26 @@ function createSharedMaterials(
       roughness: 1,
       side: THREE.DoubleSide,
       name: `generated-ground-cover-${zone}`,
-      ...(enhanced ? { attributes: { surfaceResponse: true, wind: true, weatherResponse: true } } : {}),
+      ...(enhanced ? { detail: 'canopy', attributes: { surfaceResponse: true, wind: true, weatherResponse: true } } : {}),
     }),
   )
+  let meadow: THREE.MeshStandardMaterial | null = null
+  if (enhanced && policy.quality !== 'low') {
+    const map = createMeadowAtlas()
+    textures.push(map)
+    meadow = stylized('foliage', {
+      name: 'generated-meadow', detail: 'meadow', color: 0xffffff, map,
+      attributes: { wind: true }, side: THREE.DoubleSide, bandStrength: .24, rimStrength: .12,
+    })
+    meadow.alphaTest = .4
+  }
   return {
     terrain,
     road,
     water,
     waterContact,
     paving,
+    meadow,
     prop,
     propRock,
     propFoliage,

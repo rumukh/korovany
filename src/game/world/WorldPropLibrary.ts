@@ -590,14 +590,15 @@ function buildPropParts(request: PropRequest, key: string): PropPart[] {
     case 'tree': {
       const species = treeSpecies(request.biome, request.slot)
       const profile = TREE_PROFILES[request.biome]
+      const amber = request.tactile && species === 'slender' && request.biome !== 'forest'
       return [
         propPart(
           treeGeometry(species, {
             tactile: request.tactile,
             variation,
             noiseSeed,
-            palette: profile.palette,
-            height: profile.height * SPECIES_HEIGHT[species],
+            palette: amber ? { ...profile.palette, canopyLow: 0x984834, canopyHigh: 0xffbc3f } : profile.palette,
+            height: profile.height * SPECIES_HEIGHT[species] * (request.tactile ? 1.16 : 1),
             detail: request.detail,
             name: key,
           }),

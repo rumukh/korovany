@@ -7,11 +7,11 @@ import {
   buildIllustratedChestArmor, buildIllustratedShoulder, buildIllustratedHand,
   buildIllustratedTrim, buildIllustratedArm, buildIllustratedCompactLimb,
   buildIllustratedBowString, buildIllustratedNockedArrow,
-  buildUpperArm, buildForearm, buildThigh, buildIllustratedShin, buildIllustratedBoot, buildCloak,
+  buildUpperArm, buildForearm, buildThigh, buildIllustratedShin, buildIllustratedBoot, buildCloak, buildHeroCape,
   buildWeaponHead, buildWeaponGrip, buildOffhand, buildWristRope, elbowRotation, swivelElbowTowardPole,
   type CharacterPlan, type CharacterVisualLevel, type CharacterPhysicalSurface, type WeaponKind,
 } from './CharacterKit.ts'
-import { bakeOutlineNormals, mergeAll, transformed } from './GeometryKit.ts'
+import { bakeOutlineNormals, ensureVertexColors, mergeAll, paintVertexColors, transformed } from './GeometryKit.ts'
 import { GeometryCache } from './GeometryCache.ts'
 import { StylizedArtLibrary } from './StylizedArtLibrary.ts'
 import { ART_SURFACE_ATTRIBUTE, ART_WEATHER_ATTRIBUTE, artGeometryBytes } from './ArtPresentation.ts'
@@ -90,6 +90,8 @@ const VISUAL_LEVELS: readonly CharacterVisualLevel[] = ['far', 'mid', 'near']
 const PROJECTED_THRESHOLDS = [0.055, 0.13] as const
 const BODY_GEOMETRY_RETENTION = 2
 const ARROW_PRESENTATION_SECONDS = 0.35
+const SHADOW_NORMAL = new THREE.Vector3(0, 1, 0)
+const RING_NORMAL = new THREE.Vector3(0, 0, 1)
 const SURFACES: Record<CharacterPhysicalSurface, readonly [number, number, number, number]> = {
   skin: [0.79, 0, 0.46, 0.13], hair: [0.93, 0, 0.56, 0.08],
   cloth: [0.94, 0, 0.62, 0.12], leather: [0.86, 0.02, 0.62, 0.11],
@@ -98,21 +100,26 @@ const SURFACES: Record<CharacterPhysicalSurface, readonly [number, number, numbe
 }
 
 function paint(geometry: THREE.BufferGeometry, color: number, surface: CharacterPhysicalSurface): THREE.BufferGeometry {
-  const rgb = new THREE.Color(color)
+  ensureVertexColors(geometry, color)
   const count = geometry.getAttribute('position').count
-  const colors = new Float32Array(count * 3)
   const response = new Float32Array(count * 4)
-  for (let i = 0; i < count; i++) {
-    colors[i * 3] = rgb.r
-    colors[i * 3 + 1] = rgb.g
-    colors[i * 3 + 2] = rgb.b
-    response.set(SURFACES[surface], i * 4)
-  }
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  for (let i = 0; i < count; i++) response.set(SURFACES[surface], i * 4)
   geometry.setAttribute(ART_SURFACE_ATTRIBUTE, new THREE.BufferAttribute(response, 4))
   return bakeWeatherResponse(geometry, SURFACE_WEATHER_RESPONSE[
     surface === 'hair' ? 'cloth' : surface === 'bone' ? 'skin' : surface
   ])
+}
+
+function paintOffhand(plan: CharacterPlan, color: number): THREE.BufferGeometry {
+  const geometry = buildOffhand(plan.offhand)
+  if (plan.offhand === 'bundle') return paint(geometry, color, 'leather')
+  paint(geometry, color, 'metal')
+  const brass = new THREE.Color(0xe8b464), hide = new THREE.Color(0x885835)
+  return paintVertexColors(geometry, ({ x, y, z, normalZ }, out) => {
+    if (z < -.059 && Math.abs(x) < .34 && Math.abs(y) < .17) out.copy(hide)
+    else if (Math.abs(normalZ) < .75 || (z > .068 && Math.abs(x) < .16)) out.copy(brass)
+    else out.multiplyScalar(.86 + y * .45)
+  })
 }
 
 function ownedLease(geometry: THREE.BufferGeometry): ArtGeometryLease {
@@ -385,6 +392,9 @@ export class CharacterPresenter {
       cloak = bone('cloak-pivot', a.torsoPivot, 0, a.shoulderY + 0.015)
       part(cloak, () => transformed(buildCloak(plan.faction, plan.cloak),
         { scale: { x: 0.87, y: 0.96, z: 0.86 } }), cloth, 'cloth')
+      if (player && quality === 'high') {
+        part(cloak, () => buildHeroCape(plan.faction), cloth, 'cloth')
+      }
     }
     const weapon = joint('weapon', a.torsoPivot, 0, 0)
     this.rig = {
@@ -434,7 +444,7 @@ export class CharacterPresenter {
         const offhandColor = plan.offhand === 'bundle' ? leather : cloth
         const offhandSurface = plan.offhand === 'bundle' ? 'leather' : 'metal'
         const lease = cachedLease(cache, `illustrated-offhand:${plan.offhand}:${offhandColor}`, () =>
-          paint(buildOffhand(plan.offhand), offhandColor, offhandSurface))
+          paintOffhand(plan, offhandColor))
         const shield = new THREE.Mesh(lease.geometry, material)
         shield.name = 'shield'
         shield.position.set(-0.82, 1.85 - a.waistY, 0.08)
@@ -850,6 +860,29 @@ export class CharacterPresenter {
     this.updateStatusPresentation()
   }
 
+  projectGroundMarkers(sample: (x: number, z: number, normal: THREE.Vector3) => number | undefined): void {
+    if (!this.contactShadow?.visible && !this.factionRing?.visible) return
+    const origin = this.root.getWorldPosition(this.groundPoint)
+    const normal = this.armTarget
+    const y = sample(origin.x, origin.z, normal)
+    if (y === undefined) {
+      if (this.contactShadow) this.contactShadow.visible = false
+      if (this.factionRing) this.factionRing.visible = false
+      return
+    }
+    this.inverse.copy(this.root.matrixWorld).invert()
+    // World to parent space for a normal is the transpose of the parent's linear transform.
+    normal.applyMatrix3(this.normalMatrix.setFromMatrix4(this.root.matrixWorld).transpose()).normalize()
+    if (this.contactShadow) {
+      this.contactShadow.position.copy(origin).setY(y + .024).applyMatrix4(this.inverse)
+      this.contactShadow.quaternion.setFromUnitVectors(SHADOW_NORMAL, normal)
+    }
+    if (this.factionRing) {
+      this.factionRing.position.copy(origin).setY(y + .052).applyMatrix4(this.inverse)
+      this.factionRing.quaternion.setFromUnitVectors(RING_NORMAL, normal)
+    }
+  }
+
   setStatusPresentation(healthBarVisible: boolean, alive: boolean): void {
     this.assertActive()
     this.healthBarVisible = healthBarVisible
@@ -1048,7 +1081,7 @@ export class CharacterPresenter {
     const cloak = this.rig.cloak
     if (!cloak) return
     const scale = reducedMotion ? 0.15 : 1
-    const pitch = (-0.035 - Math.abs(stride) * 0.21 - attack * 0.08) * scale
+    const pitch = (0.035 + Math.abs(stride) * 0.21 + attack * 0.08) * scale
     const roll = stride * 0.065 * scale
     this.clothPitch = THREE.MathUtils.damp(this.clothPitch, pitch, 8, delta)
     this.clothRoll = THREE.MathUtils.damp(this.clothRoll, roll, 6, delta)

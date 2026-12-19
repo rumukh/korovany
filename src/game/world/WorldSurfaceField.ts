@@ -7,7 +7,7 @@ import type { Bounds2D, Point2, TerrainSystem } from './TerrainSystem.ts'
 import type { RegionId, SiteKind, WorldBlueprint } from './worldTypes.ts'
 import { canonicalBridgeSize } from './WorldPropLibrary.ts'
 
-export const WORLD_SURFACE_REVISION = 'tactile-world-1'
+export const WORLD_SURFACE_REVISION = 'tactile-world-2'
 export const WORLD_DETAIL_METRES = 4
 export const WORLD_PAVING_METRES = 6
 
@@ -61,14 +61,14 @@ interface WaterSegment extends Segment {
 }
 
 const GROUND_COLORS: Readonly<Record<ZoneId, Color>> = {
-  neutral: new Color(0x92906b),
-  palace: new Color(0x959980),
-  forest: new Color(0x697b57),
-  fort: new Color(0x827d78),
+  neutral: new Color(0x92a05b),
+  palace: new Color(0x639351),
+  forest: new Color(0x4f844e),
+  fort: new Color(0x827880),
 }
-const SOIL = new Color(0x96816a)
-const PAVING = new Color(0xaaa99a)
-const ROCK = new Color(0x8b8b84)
+const SOIL = new Color(0xaa8055)
+const PAVING = new Color(0xc2b59d)
+const ROCK = new Color(0x797484)
 
 export function createWorldSurfaceSample(): WorldSurfaceSample {
   return {
@@ -197,6 +197,24 @@ export class WorldSurfaceField {
     return Object.freeze(this.sampleInto(x, z, createWorldSurfaceSample()))
   }
 
+  /** Restrict the dense cover query to route segments that can reach this tile. */
+  meadowGrowth(bounds: Bounds2D): (x: number, z: number) => number {
+    const nearby = (width: number) => (leg: Segment) =>
+      Math.min(leg.start.x, leg.end.x) <= bounds.maxX + width &&
+      Math.max(leg.start.x, leg.end.x) >= bounds.minX - width &&
+      Math.min(leg.start.z, leg.end.z) <= bounds.maxZ + width &&
+      Math.max(leg.start.z, leg.end.z) >= bounds.minZ - width
+    const roads = this.roads.filter(nearby(this.roadHalfWidth + 1))
+    const river = this.river.filter(nearby(this.waterHalfWidth + 1))
+    return (x, z) => {
+      for (const leg of roads) if (distanceToSegment(x, z, leg) < this.roadHalfWidth + 0.12) return 0
+      for (const leg of river) if (distanceToSegment(x, z, leg) < this.waterHalfWidth + 0.23) return 0
+      if (this.onBridge(x, z, .65)) return 0
+      const patch = fbm3(x / 7, 0, z / 7, this.seed + 17, 2) * 0.5 + 0.5
+      return smooth(0.16, 0.64, patch)
+    }
+  }
+
   /** The paving channel alone, for clipped patches; does not evaluate unrelated flow/cover. */
   pavingAt(x: number, z: number): number {
     if (!Number.isFinite(x) || !Number.isFinite(z)) throw new RangeError('World surface coordinates must be finite')
@@ -271,10 +289,14 @@ export class WorldSurfaceField {
     this.blendGround(x, z, out)
     const macro = fbm3(x / 38, 0, z / 38, this.seed, 3)
     const medium = fbm3(x / 9, 0, z / 9, this.seed + 29, 2)
-    out.lerp(SOIL, (1 - sample.vegetation) * 0.22 + sample.road * 0.48)
+    out.lerp(SOIL, (1 - sample.vegetation) * 0.15 + sample.road * 0.38)
     const normal = this.terrain.sampleNormal(x, z)
     out.lerp(ROCK, smooth(0.12, 0.48, 1 - normal.y) * 0.7)
-    return out.multiplyScalar(1 + macro * 0.19 + medium * 0.055)
+    return out.multiplyScalar(1 + macro * 0.3 + medium * 0.16)
+  }
+
+  writeTrackColor(x: number, z: number, out: Color): Color {
+    return out.copy(SOIL).multiplyScalar(1.16 + fbm3(x / 5, 0, z / 5, this.seed, 2) * .32)
   }
 
   writePavingColor(x: number, z: number, out: Color): Color {
@@ -289,9 +311,9 @@ export class WorldSurfaceField {
     return distance
   }
 
-  private onBridge(x: number, z: number): boolean {
+  onBridge(x: number, z: number, clearance = 0): boolean {
     return this.bridges.some((bridge) =>
-      Math.abs(x - bridge.x) <= this.bridgeHalfSpan && Math.abs(z - bridge.z) <= this.bridgeHalfWidth)
+      Math.abs(x - bridge.x) <= this.bridgeHalfSpan + clearance && Math.abs(z - bridge.z) <= this.bridgeHalfWidth + clearance)
   }
 
   private courtCoverage(x: number, z: number): number {

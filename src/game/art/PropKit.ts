@@ -420,7 +420,7 @@ function layeredTreeGeometry(species: TreeSpecies, options: TreeOptions): THREE.
   const thorn = species === 'thorn'
   const topiary = species === 'topiary'
   const radius = options.trunkRadius ?? (slender ? 0.17 : thorn ? 0.16 : 0.27)
-  const canopy = options.canopyRadius ?? (conifer ? 1.75 : slender ? 1.05 : thorn ? 0.8 : 1.9)
+  const canopy = options.canopyRadius ?? (conifer ? 2.05 : slender ? 1.46 : thorn ? .94 : topiary ? 1.85 : 2.55)
   const lean = variation.signed(0.18)
   const trunk = trunkGeometry(height * (conifer ? 0.93 : 0.8), radius, options.palette,
     options.noiseSeed, 6, lean, detail)
@@ -434,9 +434,9 @@ function layeredTreeGeometry(species: TreeSpecies, options: TreeOptions): THREE.
   for (let i = 0; i < count; i++) {
     const tier = conifer ? Math.floor(i / 3) : i
     const t = conifer ? tier / Math.max(1, Math.ceil(count / 3) - 1) : i / Math.max(1, count - 1)
-    const angle = i * 2.39996 + variation.signed(0.28)
-    const reach = canopy * (conifer ? (1 - t * 0.65) * 0.62 : topiary ? 0.25 : variation.range(0.4, 0.88))
-    const y = height * (conifer ? 0.28 + t * 0.62 : slender ? 0.67 + t * 0.3 : thorn ? 0.3 + t * 0.45 : 0.5 + t * 0.35)
+    const angle = (conifer ? tier * 2.4 + i * Math.PI * 2 / 3 : i * 2.39996) + variation.signed(0.28)
+    const reach = canopy * (conifer ? (1 - t * .72) * .67 : topiary ? .21 : variation.range(.28, .79))
+    const y = height * (conifer ? .29 + t * .61 : slender ? .58 + t * .38 : thorn ? .3 + t * .45 : .54 + t * .34)
     const end = { x: Math.cos(angle) * reach + lean, y, z: Math.sin(angle) * reach }
     const start = { x: lean * 0.6, y: y - height * (conifer ? 0.07 : 0.16), z: 0 }
     const branch = tubeAlongPoints([start, end], {
@@ -445,26 +445,68 @@ function layeredTreeGeometry(species: TreeSpecies, options: TreeOptions): THREE.
     })
     shade(branch, options.palette.barkShade, options.palette.bark, 0.7)
     parts.push(paintPropResponse(branch, [0.96, 0, 0.55, 0.08], 0, 0, 'bark'))
-    const leafRadius = canopy * (conifer ? (1 - t * 0.68) * 0.5
-      : topiary ? 0.54 : thorn ? 0.28 : slender ? 0.44 : 0.46) * variation.range(0.9, 1.12)
-    const leafHeight = leafRadius * (conifer ? 1.5 : topiary ? 1.1 : slender ? 1.9 : 1.35)
+    const leafRadius = canopy * (conifer ? (1 - t * .63) * .45
+      : topiary ? .63 : thorn ? .37 : slender ? .62 : .66) * variation.range(.84, 1.15)
+    const leafHeight = leafRadius * (slender ? 2.1 : topiary ? 1.2 : 1)
+    // The tallest point of each fir bough is at the trunk. Its outer sprays
+    // droop below the branch, leaving windows between successive whorls.
     const crown = loftProfile({
       profile: polygonProfile(leafRadius, detail === 'far' ? 4 : 5, variation.angle()),
-      sections: [
-        { y: -leafHeight * 0.32, scaleX: 0.2 },
-        { y: 0, scaleX: 1, scaleZ: conifer ? 0.65 : 0.85 },
-        { y: leafHeight * 0.42, scaleX: 0.65, offsetX: leafRadius * 0.12 },
-        { y: leafHeight * 0.7, scaleX: 0.08 },
+      sections: conifer ? [
+        { y: -leafRadius * .67, scaleX: .12, offsetX: leafRadius * .87 },
+        { y: -leafRadius * .17, scaleX: 1.09, scaleZ: .58 },
+        { y: leafRadius * .29, scaleX: .63, scaleZ: .42, offsetX: -reach * .39 },
+        { y: leafRadius * 1.25 + t * .35, scaleX: .035, offsetX: -reach * .93 },
+      ] : [
+        { y: -leafHeight * .44, scaleX: .37 },
+        { y: -leafHeight * .06, scaleX: 1, scaleZ: .9 },
+        { y: leafHeight * .43, scaleX: .86, offsetX: leafRadius * .14, rotation: .19 },
+        { y: leafHeight * .72, scaleX: .3, offsetX: -leafRadius * .1 },
       ],
       name: `leaf-mass:${species}:${i}`,
     })
-    shade(crown, tone(options.palette.canopyLow, 0.08),
-      tone(options.palette.canopyHigh, t * 0.1), 0.75)
-    transformed(crown, { position: end, rotation: { x: 0, y: angle, z: conifer ? 0.22 : 0 } })
+    shade(crown, options.palette.canopyLow,
+      tone(options.palette.canopyHigh, -.19 + t * .25), .83)
+    transformed(crown, { position: end, rotation: { x: 0, y: -angle, z: 0 } })
     // One phase per crown/tree avoids detached leaves moving against their branch.
     parts.push(paintPropResponse(crown, [0.88, 0, 0.5, 0.12], topiary ? 0.12 : 0.32, 0.25, 'foliage'))
   }
   return mergeAll(parts, { name: `layered-${species}` })
+}
+
+/** Open sprays for the smaller trees between the solid trunks. Two-sided like the fern leaves. */
+export function firSprays(variation: ArtVariation): THREE.BufferGeometry {
+  const positions: number[] = [], colors: number[] = []
+  const vertex = (angle: number, radius: number, height: number, brightness: number) => {
+    positions.push(Math.cos(angle) * radius, height, Math.sin(angle) * radius)
+    colors.push(.19 * brightness, .43 * brightness, .28 * brightness)
+  }
+  for (let tier = 0; tier < 7; tier++) {
+    const t = tier / 7
+    const y = 1.17 + t * 5.76
+    const radius = (1 - t * .83) * variation.range(1.18, 1.74)
+    const phase = variation.angle()
+    for (let i = 0; i < 7; i++) {
+      const angle = phase + i * Math.PI * 2 / 7
+      const tip = y - radius * variation.range(.14, .59)
+      const reach = radius * variation.range(.83, 1.23)
+      const value = (.29 + .71 * t) * variation.range(.65, 1.05)
+      for (const side of [-1, 1]) {
+        vertex(angle, 0, y + 1.52, value)
+        vertex(angle + side * .64, radius * .84, y, value * .54)
+        vertex(angle, reach, tip, value * 1.23)
+      }
+    }
+  }
+  const sprays = new THREE.BufferGeometry()
+  sprays.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  sprays.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  sprays.computeVertexNormals()
+  const trunk = piece(.23, 6.4, .22, 0x55362a, {}, { topScale: .19 })
+  return mergeAll([
+    paintPropResponse(trunk, undefined, 0, 0, 'bark'),
+    paintPropResponse(sprays, [.9, 0, .42, .17], .47, .3, 'foliage'),
+  ], { name: 'young-fir' })
 }
 
 function buildTree(
@@ -1370,6 +1412,12 @@ export function buildingParts(options: BuildingOptions): PropPart[] {
             variation,
           ),
         )
+        if (options.tactile) {
+          const sideWindows = windowRow(Math.max(1, windowCount - 1), storeyDepth, storeyWidth, storeyHeight,
+            cursor, palette, options.lit === true, storey, variation)
+          for (const part of sideWindows) part.geometry.rotateY(Math.PI * .5)
+          parts.push(...sideWindows)
+        }
       }
       if (storey === 0 && options.door !== false) {
         hard.push(
@@ -1407,6 +1455,12 @@ export function buildingParts(options: BuildingOptions): PropPart[] {
   }
   hard.push(...roof)
   if (options.tactile) {
+    if (options.crenellated) {
+      hard.push(...keepSpire(0, cursor + roofHeight, 0, 1.47, palette))
+      for (const x of [-1, 1]) for (const z of [-1, 1]) {
+        hard.push(...keepSpire(x * topWidth * .39, cursor + roofHeight, z * topDepth * .39, .78, palette))
+      }
+    }
     const fascia = piece(topWidth + eaves * 1.8, 0.13, topDepth + eaves * 1.8,
       palette.timber, { position: { x: 0, y: cursor - 0.14, z: 0 } }, { bevel: 0.04 })
     shade(fascia, tone(palette.timber, -0.16), palette.timber, 0.7)
@@ -1442,6 +1496,37 @@ export function buildingParts(options: BuildingOptions): PropPart[] {
   parts.unshift(propPart(merged, 'hard'))
   if (options.tactile) for (const part of parts) paintPropResponse(part.geometry, undefined, 0, 0,
     part.surface === 'hard' ? 'stone' : part.surface)
+  return parts
+}
+
+/** The watch roof is recognisable in silhouette even after the facade LOD has changed. */
+function keepSpire(x: number, y: number, z: number, radius: number, palette: BuildingPalette): THREE.BufferGeometry[] {
+  const drum = loftProfile({
+    profile: polygonProfile(radius, 8, Math.PI / 8),
+    sections: [{ y: -.14 }, { y: 1.85 * radius, scaleX: .95 }, { y: 2 * radius, scaleX: 1.16 }],
+  })
+  shade(drum, palette.wallShade, palette.wall)
+  const roof = loftProfile({
+    profile: polygonProfile(radius, 8, Math.PI / 8),
+    sections: [
+      { y: 2 * radius, scaleX: 1.28 }, { y: 2.23 * radius, scaleX: .98 },
+      { y: 3.41 * radius, scaleX: .31 }, { y: 4.57 * radius, scaleX: .06 },
+    ],
+  })
+  shade(roof, palette.roofShade, palette.roof)
+  const peak = 4.57 * radius
+  const parts = [drum, roof, piece(.075, 1.32, .075, 0xf0b95e, { position: { x: 0, y: peak - .14, z: 0 } }),
+    piece(radius * 1.57, radius * .41, .06, 0xd84150, {
+      position: { x: -radius * .78, y: peak + .64, z: 0 }, rotation: { x: 0, y: 0, z: -.1 },
+    }, { topScale: .95 })]
+  for (let i = 0; i < 8; i++) {
+    const angle = i * Math.PI / 4
+    parts.push(piece(.25 * radius, .93 * radius, .13, 0x333451, {
+      position: { x: Math.sin(angle) * radius * .9, y: radius * .55, z: Math.cos(angle) * radius * .9 },
+      rotation: { x: 0, y: angle, z: 0 },
+    }, { topScale: .71 }))
+  }
+  for (const part of parts) part.translate(x, y, z)
   return parts
 }
 

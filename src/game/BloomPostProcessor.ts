@@ -413,9 +413,9 @@ export class BloomPostProcessor {
     try {
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(this.width, this.height),
-        BLOOM_STRENGTH,
-        BLOOM_RADIUS,
-        BLOOM_THRESHOLD,
+        this.options.enhanced ? 0.24 : BLOOM_STRENGTH,
+        this.options.enhanced ? 0.38 : BLOOM_RADIUS,
+        this.options.enhanced ? 1.12 : BLOOM_THRESHOLD,
       )
     } catch (error) {
       console.warn(

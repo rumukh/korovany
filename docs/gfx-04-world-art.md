@@ -1,5 +1,21 @@
 # GFX-04 world-art preview
 
+The preview below is the original checkpoint. In `illustrated-v2`, the default
+High renderer also paints cart tracks, stone joints, lit windows, snow and
+river glints. The shader detail is part of the program key: a road and a field
+share a map without sharing the paint operation. The sky, clouds and layered
+mountain silhouettes occupy one draw.
+
+High and Balanced replace the sparse grass and flower batches with four
+instanced patches per region, using a single generated 256 by 128 cutout atlas.
+The atlas and four earlier maps together take 786,428 bytes with RGBA8 mips
+on High. Tuft roots, faction rings and character contact shadows follow the
+drawn triangles, not the continuous physics height. The meadow and young firs
+are added after canonical sight capture. Castle spires and extra windows
+retain the original sight buffers.
+Plant placement uses the world seed and region ID in independent art streams.
+It neither advances gameplay randomness nor adds colliders.
+
 The tactile world is an **enhanced-preview consumer**, not a default promotion or
 an approved hardware tier. It uses the existing visual mode/quality lifecycle:
 save to the menu and continue to apply construction-scoped art changes. Legacy

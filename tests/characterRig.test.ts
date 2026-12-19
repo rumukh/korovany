@@ -100,6 +100,65 @@ test('actual enhanced taxonomy builds one skinned body with named independent eq
   art.dispose()
 })
 
+test('hero embroidery stays on the moving cape when the body is rebuilt after an injury', () => {
+  const art = library(), cache = new GeometryCache()
+  for (const faction of CHARACTER_FACTIONS) {
+    const plan = illustratedCharacterPlan(resolveCharacterPlan(faction, 'player', 0, true))
+    const hero = createCharacterPresenter(plan, art, cache, true, 'high')
+    try {
+      const cloak = hero.skeleton.bones.findIndex((node) => node === hero.rig.cloak)
+      const embroidery = () => {
+        const geometry = hero.body.geometry
+        const color = geometry.getAttribute('color'), skin = geometry.getAttribute('skinIndex')
+        const strokes = new Set<number>()
+        for (const i of geometry.index!.array) {
+          if (skin.getX(i) === cloak && color.getX(i) > .8 && color.getY(i) > .45) strokes.add(i)
+        }
+        return [...strokes]
+      }
+      const stitches = embroidery()
+      assert.ok(stitches.length > 0)
+      const hem = new THREE.Vector3().fromBufferAttribute(hero.body.geometry.getAttribute('position'), stitches.at(-1)!)
+      const before = hero.body.applyBoneTransform(stitches.at(-1)!, hem.clone())
+      hero.secondaryMotion(.3, 1, 0, false)
+      hero.root.updateMatrixWorld(true)
+      assert.ok(hero.body.applyBoneTransform(stitches.at(-1)!, hem).z < before.z, 'a moving cape lifts away from the legs')
+      hero.setAppearance({ leftLeg: 'missing' })
+      assert.deepEqual(embroidery(), stitches)
+      assert.equal(hero.body.geometry.groups.length, 0)
+    } finally { hero.dispose() }
+  }
+  cache.dispose(); art.dispose()
+})
+
+test('contact shadow and faction ring lie against the rendered slope without moving the character', () => {
+  const art = library(), cache = new GeometryCache()
+  const plan = illustratedCharacterPlan(resolveCharacterPlan('villain', 'minion', 0))
+  const actor = createCharacterPresenter(plan, art, cache, false, 'high')
+  const shadow = art.createContactShadow(), ring = new THREE.Object3D()
+  try {
+    actor.attachContactShadow(shadow)
+    actor.attachFactionRing(ring)
+    actor.root.position.set(11, 3.9, 7)
+    actor.root.scale.set(.9, 1.24, 1.2)
+    actor.root.rotation.y = 1.3
+    const start = actor.root.position.clone()
+    const ground = (x: number, z: number) => 4 + .3 * (x - 11) - .17 * (z - 7)
+    actor.projectGroundMarkers((x, z, out) => {
+      out.set(-.3, 1, .17).normalize()
+      return ground(x, z)
+    })
+    for (const marker of [ring, shadow]) {
+      for (const x of [-.7, .7]) {
+        const p = marker.localToWorld(new THREE.Vector3(x, marker === ring ? .54 : 0, marker === shadow ? .54 : 0))
+        const gap = p.y - ground(p.x, p.z)
+        assert.ok(gap > 0 && gap < .06, `marker clearance was ${gap}`)
+      }
+    }
+    assert.deepEqual(actor.root.position, start)
+  } finally { actor.dispose(); cache.dispose(); art.dispose() }
+})
+
 test('logical missing limbs remove indices and prosthetics never mutate a shared neighbor', () => {
   const art = library()
   const cache = new GeometryCache()

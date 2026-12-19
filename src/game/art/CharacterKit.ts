@@ -2848,6 +2848,76 @@ export function buildCloak(
   return finish(parts, `character-cloak:${cloakVariant(faction, kind)}`)
 }
 
+/** Back panel and needlework share the cape joint. Local +Z faces the wearer. */
+export function buildHeroCape(faction: CharacterFaction): THREE.BufferGeometry {
+  const cloth = { elf: 0x008775, guard: 0x215cbd, villain: 0xa42c53 }[faction]
+  const gold = faction === 'villain' ? 0xffc592 : 0xffda79
+  const light = 0xffefd1
+  const positions: number[] = [], colors: number[] = []
+  const tint = new THREE.Color()
+  const point = (u: number, t: number, color: number, lift: number) => {
+    const wave = Math.cos(u * Math.PI * 3.5 + t * .8)
+    const side = Math.abs(u)
+    const hem = faction === 'villain' ? .13 * Math.abs(Math.sin(u * 11)) : faction === 'elf' ? side * .32 : side * .1
+    positions.push(
+      u * (.36 + .18 * t) + .075 * t * t,
+      .065 - 1.39 * t + hem * t ** 5,
+      -.36 - .31 * t + .18 * u * u + wave * (.018 + .041 * t) - lift,
+    )
+    tint.setHex(color).multiplyScalar(color === cloth ? .82 - wave * .21 - t * .23 : 1)
+    colors.push(tint.r, tint.g, tint.b)
+  }
+  const panel = (l: number, r: number, top: number, bottom: number, color: number) => {
+    point(l, top, color, 0); point(r, top, color, 0); point(l, bottom, color, 0)
+    point(l, bottom, color, 0); point(r, top, color, 0); point(r, bottom, color, 0)
+  }
+  const rows = [0, .05, .17, .33, .5, .66, .8, .9, .927, .962, 1]
+  for (let i = 0; i < 22; i++) for (let j = 0; j < rows.length - 1; j++) {
+    const trim = i === 0 || i === 21 || j === 0 || j === 7 || j === 9
+    panel(i / 11 - 1, (i + 1) / 11 - 1, rows[j], rows[j + 1], trim ? gold : cloth)
+  }
+  // Narrow stitched strokes conform to the folds rather than bridging across them.
+  const stitch = (x: number, y: number, ex: number, ey: number, width: number, color = gold) => {
+    const length = Math.hypot(ex - x, ey - y)
+    const dx = (y - ey) * width / length, dy = (ex - x) * width / length
+    const count = Math.ceil(length / .035)
+    const edge = (i: number, side: number) => {
+      const t = i / count
+      point((x + (ex - x) * t + dx * side) * 2.28, (y + (ey - y) * t + dy * side) / 1.39, color, .023)
+    }
+    for (let i = 0; i < count; i++) {
+      edge(i, -1); edge(i + 1, -1); edge(i, 1)
+      edge(i, 1); edge(i + 1, -1); edge(i + 1, 1)
+    }
+  }
+  for (const side of [-1, 1]) {
+    stitch(0, 1.08, side * .32, .84, .012)
+    if (faction === 'elf') {
+      stitch(0, .26, side * .156, .54, .027)
+      stitch(side * .156, .54, 0, .8, .03)
+      stitch(0, .64, side * .15, .49, .018, light)
+    } else if (faction === 'guard') {
+      stitch(side * .175, .34, side * .175, .67, .049, light)
+      stitch(side * .083, .43, side * .083, .67, .048, light)
+      stitch(side * .16, .48, 0, .48, .055, light)
+      stitch(side * .2, .73, 0, .84, .021)
+      stitch(side * .14, .263, 0, .135, .018)
+    } else {
+      stitch(side * .058, .54, side * .23, .41, .049)
+      stitch(side * .23, .41, side * .268, .24, .028)
+      stitch(side * .15, .55, 0, .79, .038, light)
+      stitch(side * .072, .75, side * .04, .87, .024)
+    }
+  }
+  if (faction === 'elf') stitch(0, .32, 0, .91, .019, light)
+  if (faction === 'guard') stitch(0, .32, 0, .55, .041, light)
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geometry.computeVertexNormals()
+  return geometry
+}
+
 // ---------------------------------------------------------------------------
 // Offhand
 // ---------------------------------------------------------------------------
@@ -5168,12 +5238,12 @@ export const WAGON_RIG = {
 export type CharacterVisualLevel = 'hero' | 'near' | 'mid' | 'far'
 export type CharacterPhysicalSurface = 'skin' | 'hair' | 'cloth' | 'leather' | 'bone' | 'metal' | 'dark'
 
-export const CHARACTER_ART_REVISION = 'character-anatomy-2'
+export const CHARACTER_ART_REVISION = 'character-heraldry-3'
 export const CHARACTER_PHYSICAL_PALETTE = {
   skin: [0xd6a582, 0xb98161, 0x956749, 0x684a39],
   hair: [0x594536, 0x997747, 0x302b29, 0x655b52],
-  cloth: { elf: [0x39704d, 0x46654b, 0x4e7958], guard: [0x326eaa, 0x3e79ae, 0x315f91], villain: [0x975869, 0x864959, 0xa56977] },
-  leather: 0x5a4030,
+  cloth: { elf: [0x288361, 0x43724b, 0x539870], guard: [0x285fb0, 0x3e79ae, 0x315f91], villain: [0xb13c5c, 0x943356, 0xb65469] },
+  leather: 0x79503b,
   bone: 0xc3b59a,
   metal: 0x8b969e,
   dark: 0x282c2d,

@@ -2,9 +2,33 @@ import * as THREE from 'three'
 import type { WorldSurfaceField } from './WorldSurfaceField.ts'
 import { paintPropResponse } from '../art/index.ts'
 import type { SiteBuildingPlacement } from './SiteComposition.ts'
+import type { Bounds2D } from './TerrainSystem.ts'
 
 interface Vertex { x: number; y: number; z: number }
 interface PavingVertex extends Vertex { nx: number; ny: number; nz: number }
+
+/** Sample the actual drawn triangles, not the smooth physics surface between their vertices. */
+export function createTerrainProjector(terrain: THREE.BufferGeometry, bounds: Bounds2D) {
+  const positions = terrain.getAttribute('position')
+  const side = Math.sqrt(positions.count)
+  if (!Number.isInteger(side) || side < 2) throw new Error('Expected a square terrain grid')
+  const dx = (bounds.maxX - bounds.minX) / (side - 1)
+  const dz = (bounds.maxZ - bounds.minZ) / (side - 1)
+  return (x: number, z: number, normal?: THREE.Vector3): number => {
+    const u = (x - bounds.minX) / dx, v = (z - bounds.minZ) / dz
+    const col = Math.min(side - 2, Math.floor(u)), row = Math.min(side - 2, Math.floor(v))
+    const i = row * side + col, fx = u - col, fz = v - row
+    const b = positions.getY(i + 1), c = positions.getY(i + side)
+    if (fx + fz <= 1) {
+      const a = positions.getY(i)
+      normal?.set((a - b) / dx, 1, (a - c) / dz).normalize()
+      return a * (1 - fx - fz) + b * fx + c * fz
+    }
+    const d = positions.getY(i + side + 1)
+    normal?.set((c - d) / dx, 1, (b - d) / dz).normalize()
+    return d * (fx + fz - 1) + b * (1 - fz) + c * (1 - fx)
+  }
+}
 
 /** Subdivide only in the original triangle plane; this is not another height field. */
 export function createWorldPavingGeometry(

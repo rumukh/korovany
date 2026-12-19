@@ -6,6 +6,7 @@ import {
   type ArtShaderFeatures,
 } from './ArtPresentation.ts'
 import { WEATHER_ROUGHNESS_DROP_MAX, WEATHER_ROUGHNESS_FLOOR, WEATHER_VALUE_DROP_MAX } from './AtmospherePresentation.ts'
+import { MEADOW_VERTEX, PAINT_LIGHT, PAINT_NOISE, WATER_COLOUR, WATER_HEADER, landscapePaint } from './landscapeShader.ts'
 import { AFFINE_SKIN_NORMAL_GLSL, AFFINE_SKIN_NORMAL_REVISION, affineSkinNormalChunk } from './skinNormalShader.ts'
 
 /**
@@ -18,7 +19,7 @@ import { AFFINE_SKIN_NORMAL_GLSL, AFFINE_SKIN_NORMAL_REVISION, affineSkinNormalC
  * result: band the direct diffuse term, tint the ambient by how lit the surface is,
  * add a Fresnel rim, and break up large flat plates with a slow world-space wobble.
  *
- * Deliberately *not* touched: specular, emissive, transparency, and the final
+ * The enhanced path also shapes reflected light, before emissive and the final
  * pixel. Posterizing `gl_FragColor` would eat emissive FX, particles and the sky.
  */
 
@@ -310,6 +311,28 @@ function applyArtVertex(
 }
 
 function applySurfaceFeatures(shader: CompileShader, features: ArtShaderFeatures): void {
+  if (features.enhanced) {
+    shader.fragmentShader = /* glsl */ `
+      uniform float uArtTime;
+      uniform vec3 uArtWind;
+      uniform vec3 uArtSky;
+      uniform vec3 uArtHorizon;
+      ${PAINT_NOISE}
+      ${features.attributes.water ? WATER_HEADER : ''}
+    ` + shader.fragmentShader
+    requireInjectionPoint(shader.fragmentShader, '#include <aomap_fragment>', 'painted light')
+    shader.fragmentShader = shader.fragmentShader.replace('#include <aomap_fragment>',
+      `${PAINT_LIGHT}\n#include <aomap_fragment>`)
+  }
+  if (features.detail) {
+    requireInjectionPoint(shader.fragmentShader, '#include <normal_fragment_maps>', 'landscape')
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>',
+      `#include <normal_fragment_maps>\n${landscapePaint(features.detail)}`)
+    if (features.detail === 'meadow') {
+      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
+        `#include <begin_vertex>\n${MEADOW_VERTEX}`)
+    }
+  }
   if (features.attributes.surfaceResponse) {
     shader.vertexShader = 'attribute vec4 artSurfaceResponse;\nvarying vec4 vArtSurface;\n' + shader.vertexShader
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
@@ -343,21 +366,9 @@ function applySurfaceFeatures(shader: CompileShader, features: ArtShaderFeatures
     shader.vertexShader = 'attribute vec4 artWater;\nvarying vec4 vArtWater;\n' + shader.vertexShader
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nvArtWater = artWater;')
-    shader.fragmentShader = `varying vec4 vArtWater;
-      uniform float uArtTime;
-      uniform vec3 uArtSky;
-      uniform vec3 uArtHorizon;
-      ` + shader.fragmentShader
-    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-      float kFlow = sin( dot( vStylizedWorld.xz, vArtWater.xy ) * 2.5 - uArtTime * 1.2 );
-      float kReflect = pow( 1.0 - clamp( dot( normalize( vViewPosition ), normal ), 0.0, 1.0 ), 3.0 );
-      vec3 kSky = mix( uArtHorizon, uArtSky, clamp( normal.y, 0.0, 1.0 ) );
-      outgoingLight = mix( outgoingLight * ( 1.0 + kFlow * 0.025 ),
-        kSky, kReflect * 0.16 );
-      outgoingLight *= 1.0 - min( vArtWater.w, 6.0 ) * 0.018;
-      outgoingLight += diffuseColor.rgb * vArtWater.z * 0.035;
-      #include <opaque_fragment>
-    `)
+    requireInjectionPoint(shader.fragmentShader, '#include <opaque_fragment>', 'river')
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+      `${WATER_COLOUR}\n#include <opaque_fragment>`)
   }
 }
 

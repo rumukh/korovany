@@ -208,6 +208,7 @@ test('actual production stage selects known companion and restores on clear with
   Object.assign(f.engine, {
     graphicsDiagnostics: { manual: true, beginFrame() {}, meter: { endUpdate() {} }, endFrame() {} },
     update: () => { simulated++ }, updateCamera() {}, creaturePresenters: new Set(),
+    markerGround: (_x: number, _z: number, normal: THREE.Vector3) => { normal.set(0, 1, 0); return 0 },
     audioListenerRight: new THREE.Vector3(), audio: { setListener() {} }, updateMusicContext() {},
     transientBudget, atmosphereRoot: new THREE.Group(), flames: [],
     telegraphPool: [], finaleTelegraphs: [], projectiles: [],

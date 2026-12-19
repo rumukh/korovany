@@ -163,7 +163,10 @@ test('actual production logical-frame hook preserves hit stop, update order, pau
     update: (delta: number) => events.push(['update', delta]),
     updateCameraEffects: (delta: number) => events.push(['accents', delta]),
     updateCamera: () => events.push('camera'),
-    characterPresenters: new Set([{ updateLod: () => events.push('character-lod') }]),
+    characterPresenters: new Set([{
+      updateLod: () => events.push('character-lod'),
+      projectGroundMarkers: () => events.push('ground-markers'),
+    }]),
     creaturePresenters: new Set([{ updateLod: () => events.push('creature-lod') }]),
     camera: new THREE.Camera(), audioListenerRight: new THREE.Vector3(),
     audio: { setListener: () => events.push('audio') }, updateMusicContext: () => events.push('music'),
@@ -177,7 +180,7 @@ test('actual production logical-frame hook preserves hit stop, update order, pau
   engine.renderLogicalFrame(0.05, 'active')
   assert.deepEqual(events, [
     ['begin', 0.05, 'active'], ['update', 0.030000000000000002], ['accents', 0.05],
-    'camera', 'character-lod', 'creature-lod', 'audio', 'music', 'update-end',
+    'camera', 'character-lod', 'ground-markers', 'creature-lod', 'audio', 'music', 'update-end',
     'fx-prepare', 'fx-apply', 'render', 'fx-restore', 'frame-end',
   ])
   assert.equal(engine.hitStopRemaining, 0)
@@ -186,7 +189,7 @@ test('actual production logical-frame hook preserves hit stop, update order, pau
   engine.paused = true
   engine.renderLogicalFrame(0.05, 'manual')
   assert.deepEqual(events, [
-    ['begin', 0.05, 'manual'], 'camera', 'character-lod', 'creature-lod', 'audio', 'music', 'update-end',
+    ['begin', 0.05, 'manual'], 'camera', 'character-lod', 'ground-markers', 'creature-lod', 'audio', 'music', 'update-end',
     'fx-prepare', 'fx-apply', 'render', 'fx-restore', 'frame-end',
   ])
   assert.equal(clock.timeSeconds, 0.05)

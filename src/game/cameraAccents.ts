@@ -1,5 +1,5 @@
 export const CAMERA_BASE_FOV = 56
-export const CAMERA_DEFAULT_PITCH = 0.32
+export const CAMERA_DEFAULT_PITCH = 0.21
 export const CAMERA_PIVOT_HEIGHT = 2.2
 export const CAMERA_ORBIT_DISTANCE = 12
 export const CAMERA_FOV_MIN = 52

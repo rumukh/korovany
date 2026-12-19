@@ -19,7 +19,7 @@ A seeded 3D action roguelite inspired by the legendary Russian game-design meme.
 - An expedition atlas with road/bridge itineraries and cautious routes; the compass follows the road by default
 - Faction-specific two-phase finale opponents with readable attack tells and recovery windows
 - Dynamic events, escalating threat, pooled loot, run upgrades, achievements, and starting boons
-- Original vector faction emblems and caravan key art
+- An animated, layered sunset panorama with original caravan art, faction portraits and emblems
 - An adaptive folk-orchestral score: svirel and gusli elves, a brass guard march, a bassoon-and-choir villain
 - Regions recolour it (gusli, balalaika and bayan, celesta, pizzicato); danger adds drums and brass on the bar line
 - Run endings score themselves: a brass fanfare march for victory, a tolling funeral lament for death
@@ -34,6 +34,13 @@ A seeded 3D action roguelite inspired by the legendary Russian game-design meme.
 Enhanced graphics at **High** quality are the default for new and continued runs.
 The menu and pause dialog no longer offer graphics mode or preview-quality
 selectors. Previously stored original/low/balanced choices are ignored.
+
+The opening view now includes the horizon. Light moves across the party and the
+landscape under painted clouds, and the mountains give way to the northern lights
+at night. Wheel tracks, cobblestones, ripples, snow on branches and roofs, and
+windblown wildflowers follow the generated world. Each hero wears a distinct
+embroidered cape. The art is generated locally or drawn as inline vectors, with
+no asset downloads, including in the standalone build.
 
 **Боевой интерфейс** offers a live Full/Compact HUD preference. Bloom, ink,
 foliage, weather and camera effects remain independently configurable, including

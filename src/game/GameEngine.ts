@@ -49,6 +49,8 @@ import {
   CHARACTER_VARIANTS,
   GeometryCache,
   hasStylizedShader,
+  MeadowLights,
+  PaintedSky,
   StylizedArtLibrary,
   WAGON_RIG,
   artVariation,
@@ -2128,8 +2130,27 @@ function createZoneArtProfiles(palette: Palette): Record<ZoneId, ZoneArtProfile>
   }
 }
 
-function createDayNightKeyframes(palette: Palette): DayNightKeyframes {
+function createDayNightKeyframes(palette: Palette, enhanced: boolean): DayNightKeyframes {
   const white = new THREE.Color(1, 1, 1)
+  if (enhanced) {
+    return {
+      night: {
+        sun: new THREE.Color(0xa6c9ff), sky: new THREE.Color(0x172d57), fog: new THREE.Color(0x435f94),
+        hemisphereSky: new THREE.Color(0x739ef0), hemisphereGround: new THREE.Color(0x83668b),
+        skyTint: new THREE.Color(0x354477), sunIntensity: 0.76, hemisphereIntensity: 1.08,
+      },
+      twilight: {
+        sun: new THREE.Color(0xff9257), sky: new THREE.Color(0xcb89ab), fog: new THREE.Color(0xf0b09d),
+        hemisphereSky: new THREE.Color(0x9eaeec), hemisphereGround: new THREE.Color(0xe68c65),
+        skyTint: new THREE.Color(0xffb6bc), sunIntensity: 3.15, hemisphereIntensity: 1.56,
+      },
+      day: {
+        sun: new THREE.Color(0xffe0a5), sky: new THREE.Color(0x69bcf0), fog: new THREE.Color(0xbadbed),
+        hemisphereSky: new THREE.Color(0xadceff), hemisphereGround: new THREE.Color(0xd3a584),
+        skyTint: white, sunIntensity: 4.55, hemisphereIntensity: 1.86,
+      },
+    }
+  }
   return {
     night: {
       sun: mix(palette.worldSun, palette.worldFog, 0.7),
@@ -2477,6 +2498,8 @@ export class GameEngine {
   private readonly creaturePresenters = new Set<CreaturePresenter>()
   private readonly wagonPresenters = new Set<WagonPresenter>()
   private readonly characterHeightSample = (x: number, z: number): number => this.groundHeightAt(x, z)
+  private readonly markerGround = (x: number, z: number, normal: THREE.Vector3) =>
+    this.generatedWorld.projectGroundMarker(x, z, normal)
   /** Scratch vector for the arm-chain solve. Reused so the pose never allocates. */
   private readonly handOffset = new THREE.Vector3()
   /**
@@ -2558,11 +2581,12 @@ export class GameEngine {
   private rimLight!: THREE.DirectionalLight
   private hemisphere!: THREE.HemisphereLight
   private atmosphereRoot!: THREE.Group
-  private skyMaterial!: THREE.MeshBasicMaterial
+  private skyMaterial!: THREE.MeshBasicMaterial | PaintedSky
   private sunDisc!: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
   private moonDisc!: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
   private stars!: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
-  private cloudMaterial!: THREE.MeshBasicMaterial
+  private meadowLights?: MeadowLights
+  private cloudMaterial?: THREE.MeshBasicMaterial
   private readonly cloudBaseColor = new THREE.Color()
   private readonly groundSurfaces = new Map<ZoneId, GroundSurface>()
   private readonly weatherGray = new THREE.Color()
@@ -3070,7 +3094,7 @@ export class GameEngine {
     }
     this.lootMaterials = this.createLootMaterials()
     this.zoneArtProfiles = createZoneArtProfiles(this.palette)
-    this.dayNightKeyframes = createDayNightKeyframes(this.palette)
+    this.dayNightKeyframes = createDayNightKeyframes(this.palette, this.visualPolicy.mode === 'enhanced')
     this.weatherFrostColor
       .copy(this.palette.worldFog)
       .lerp(this.palette.worldSun, 0.58)
@@ -3257,7 +3281,7 @@ export class GameEngine {
     // ACES rolls saturated faction colour towards white and lifts blacks — exactly
     // wrong for ink. Neutral keeps hue and keeps outlines black.
     this.renderer.toneMapping = THREE.NeutralToneMapping
-    this.renderer.toneMappingExposure = 1
+    this.renderer.toneMappingExposure = this.visualPolicy.mode === 'enhanced' ? 1.12 : 1
     this.renderer.domElement.className = 'game-canvas'
     this.renderer.domElement.setAttribute('aria-label', 'Трёхмерный игровой мир')
     this.container.appendChild(this.renderer.domElement)
@@ -4649,11 +4673,15 @@ export class GameEngine {
     this.graphicsCharacterPortrait?.restoreCameraProjection()
     this.updateCamera(visualDelta, false)
     this.graphicsCharacterPortrait?.present(this.camera)
-    for (const presenter of this.characterPresenters) presenter.updateLod(this.camera, this.visualPolicy)
+    for (const presenter of this.characterPresenters) {
+      presenter.updateLod(this.camera, this.visualPolicy)
+      presenter.projectGroundMarkers(this.markerGround)
+    }
     for (const presenter of this.creaturePresenters) presenter.updateLod(this.camera, this.visualPolicy)
     this.presentBowAim()
     // A close diagnostic camera can change LOD; record/fit the geometry actually submitted.
     this.graphicsCharacterPortrait?.present(this.camera)
+    if (this.skyMaterial instanceof PaintedSky) this.atmosphereRoot.position.copy(this.camera.position)
     this.audioListenerRight.setFromMatrixColumn(this.camera.matrixWorld, 0)
     this.audio.setListener(this.camera.position, this.audioListenerRight)
     this.updateMusicContext()
@@ -17635,16 +17663,7 @@ export class GameEngine {
   }
 
 
-  private createAtmosphere(): void {
-    this.atmosphereRoot = new THREE.Group()
-    this.atmosphereRoot.name = 'atmosphere'
-    this.atmosphereRoot.position.set(
-      this.player.position.x,
-      0,
-      this.player.position.z,
-    )
-    this.scene.add(this.atmosphereRoot)
-
+  private createLegacySky(): THREE.MeshBasicMaterial {
     const canvas = document.createElement('canvas')
     canvas.width = 8
     canvas.height = 256
@@ -17678,18 +17697,28 @@ export class GameEngine {
     skyTexture.magFilter = THREE.LinearFilter
     this.generatedTextures.set('sky-gradient', skyTexture)
 
-    this.skyMaterial = new THREE.MeshBasicMaterial({
+    return new THREE.MeshBasicMaterial({
       map: skyTexture,
       color: this.dayNightKeyframes.day.skyTint,
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
     })
+  }
+
+  private createAtmosphere(): void {
+    this.atmosphereRoot = new THREE.Group()
+    this.atmosphereRoot.name = 'atmosphere'
+    this.atmosphereRoot.position.set(this.player.position.x, 0, this.player.position.z)
+    this.scene.add(this.atmosphereRoot)
+    const enhanced = this.visualPolicy.mode === 'enhanced'
+    this.skyMaterial = enhanced ? new PaintedSky() : this.createLegacySky()
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(178, 32, 18),
       this.skyMaterial,
     )
     sky.name = 'atmosphere-sky'
+    if (enhanced) sky.renderOrder = 100
     this.atmosphereRoot.add(sky)
 
     this.sunDisc = new THREE.Mesh(
@@ -17708,7 +17737,7 @@ export class GameEngine {
     this.moonDisc = new THREE.Mesh(
       new THREE.SphereGeometry(4.2, 16, 12),
       new THREE.MeshBasicMaterial({
-        color: mix(this.palette.worldSun, this.palette.worldSky, 0.58),
+        color: enhanced ? new THREE.Color(0xe4f4ff).multiplyScalar(1.65) : mix(this.palette.worldSun, this.palette.worldSky, 0.58),
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -17747,6 +17776,13 @@ export class GameEngine {
     this.stars.name = 'atmosphere-stars'
     this.atmosphereRoot.add(this.stars)
 
+    if (enhanced) {
+      if (!this.reducedMotion && this.visualPolicy.quality !== 'low') {
+        this.meadowLights = new MeadowLights()
+        this.scene.add(this.meadowLights)
+      }
+      return
+    }
     const random = seededRandom(731)
     const cloudGeometry = new THREE.DodecahedronGeometry(3.4, 1)
     this.cloudMaterial = new THREE.MeshBasicMaterial({
@@ -17938,8 +17974,9 @@ export class GameEngine {
 
     this.fog.near = this.weightedWeatherValue('fogNear')
     this.fog.far = this.weightedWeatherValue('fogFar')
-    this.sun.intensity *= this.weightedWeatherValue('sunScale')
-    this.hemisphere.intensity *= this.weightedWeatherValue('hemisphereScale')
+    const enhanced = this.visualPolicy.mode === 'enhanced'
+    this.sun.intensity *= THREE.MathUtils.lerp(1, this.weightedWeatherValue('sunScale'), enhanced ? 0.53 : 1)
+    this.hemisphere.intensity *= THREE.MathUtils.lerp(1, this.weightedWeatherValue('hemisphereScale'), enhanced ? 0.36 : 1)
     this.sunDisc.material.opacity *= celestialScale
     this.moonDisc.material.opacity *= celestialScale
     this.stars.material.opacity *= celestialScale
@@ -17947,13 +17984,15 @@ export class GameEngine {
     this.applyWeatherColor(this.fog.color, desaturation * 0.72, skyBrightness)
     this.applyWeatherColor(this.skyMaterial.color, desaturation * 0.5, skyBrightness)
 
-    this.cloudMaterial.opacity = this.weightedWeatherValue('cloudOpacity')
-    this.cloudMaterial.color.copy(this.cloudBaseColor)
-    this.applyWeatherColor(
-      this.cloudMaterial.color,
-      desaturation * 0.5,
-      Math.min(1, skyBrightness + 0.08),
-    )
+    if (this.cloudMaterial) {
+      this.cloudMaterial.opacity = this.weightedWeatherValue('cloudOpacity')
+      this.cloudMaterial.color.copy(this.cloudBaseColor)
+      this.applyWeatherColor(
+        this.cloudMaterial.color,
+        desaturation * 0.5,
+        Math.min(1, skyBrightness + 0.08),
+      )
+    }
     this.wind.strength = Math.min(
       MAX_WIND_STRENGTH,
       this.weightedWeatherValue('windStrength'),
@@ -17969,8 +18008,8 @@ export class GameEngine {
     rimColor: THREE.Color | undefined
     shadowTint: THREE.Color | undefined
   } = { keyIntensity: 0, rimColor: undefined, shadowTint: undefined }
-  private readonly readableSky = new THREE.Color(0xc2d1df)
-  private readonly readableGround = new THREE.Color(0xb0a38d)
+  private readonly readableSky = new THREE.Color(0xbcdfff)
+  private readonly readableGround = new THREE.Color(0xb8a6ac)
   private readonly artEnvironment = {
     timeSeconds: 0, windX: 0, windZ: 0, windStrength: 0, rain: 0, snow: 0, wetness: 0,
     skyColor: new THREE.Color(), horizonColor: new THREE.Color(),
@@ -17994,12 +18033,11 @@ export class GameEngine {
    */
   private updateStylizedLighting(): void {
     if (this.visualPolicy.mode === 'enhanced') {
-      this.hemisphere.color.lerp(this.readableSky, 0.6)
-      this.hemisphere.groundColor.lerp(this.readableGround, 0.65)
-      this.hemisphere.intensity *= 1.3
-      this.rimLight.intensity *= 0.65
+      this.hemisphere.color.lerp(this.readableSky, 0.27)
+      this.hemisphere.groundColor.lerp(this.readableGround, 0.4)
+      this.hemisphere.intensity *= 1.42
       const environment = this.artEnvironment
-      environment.timeSeconds = this.graphicsClock?.timeSeconds ?? this.elapsed
+      environment.timeSeconds = this.reducedMotion ? 0 : this.visualElapsed
       environment.windX = this.wind.direction.x
       environment.windZ = this.wind.direction.y
       environment.windStrength = this.reducedMotion ? 0 : this.wind.strength
@@ -18041,8 +18079,10 @@ export class GameEngine {
   private restoreWeatherVisuals(): void {
     this.fog.near = WEATHER_PROFILES.clear.fogNear
     this.fog.far = WEATHER_PROFILES.clear.fogFar
-    this.cloudMaterial.opacity = BASE_CLOUD_OPACITY
-    this.cloudMaterial.color.copy(this.cloudBaseColor)
+    if (this.cloudMaterial) {
+      this.cloudMaterial.opacity = BASE_CLOUD_OPACITY
+      this.cloudMaterial.color.copy(this.cloudBaseColor)
+    }
     this.wind.strength = DEFAULT_WIND_STRENGTH
     this.rain.visible = false
     this.rain.material.opacity = 0
@@ -18256,6 +18296,11 @@ export class GameEngine {
       writeAtmospherePresentation(this.artEnvironment.atmosphere, this.fog.color, this.fog.near, this.fog.far)
       this.artLibrary.setLightingReference(this.atmosphereReference)
       this.postProcessor.setGradeTints(this.fog.color, this.sun.color)
+      if (this.skyMaterial instanceof PaintedSky) {
+        this.skyMaterial.update(this.fog.color, this.sunDisc.position,
+          this.weatherEnabled ? this.weightedWeatherValue('cloudOpacity') : WEATHER_PROFILES.clear.cloudOpacity,
+          this.artEnvironment.timeSeconds)
+      }
     }
     for (let index = 0; index < this.clouds.length; index += 1) {
       const { group, speed } = this.clouds[index]
@@ -18331,17 +18376,20 @@ export class GameEngine {
         0,
         this.player.position.z,
       )
-      this.sun.color.copy(this.palette.worldSun)
-      this.sun.intensity = 2.65
-      this.hemisphere.color.copy(this.palette.worldSky)
-      this.hemisphere.groundColor.copy(this.palette.worldAmbientGround)
-      this.hemisphere.intensity = 1.65
-      this.updateRimLight(this.palette.worldSky, RIM_LIGHT_BASE)
-      this.backgroundColor.copy(this.palette.worldSky)
-      this.fog.color.copy(this.palette.worldFog)
-      this.skyMaterial.color.copy(this.dayNightKeyframes.day.skyTint)
-      this.sunDisc.position.set(-88, 74, -112)
-      this.sunDisc.material.color.copy(this.palette.worldSun)
+      const { day } = this.dayNightKeyframes
+      this.sun.color.copy(day.sun)
+      this.sun.intensity = day.sunIntensity
+      this.hemisphere.color.copy(day.hemisphereSky)
+      this.hemisphere.groundColor.copy(day.hemisphereGround)
+      this.hemisphere.intensity = day.hemisphereIntensity
+      this.updateRimLight(day.hemisphereSky, RIM_LIGHT_BASE)
+      this.backgroundColor.copy(day.sky)
+      this.fog.color.copy(day.fog)
+      this.skyMaterial.color.copy(day.skyTint)
+      if (this.skyMaterial instanceof PaintedSky) {
+        this.sunDisc.position.set(-35, 58, 24).setLength(CELESTIAL_DISC_DISTANCE)
+      } else this.sunDisc.position.set(-88, 74, -112)
+      this.sunDisc.material.color.copy(day.sun)
       this.sunDisc.material.opacity = 1
       this.moonDisc.material.opacity = 0
       this.stars.material.opacity = 0
@@ -18357,9 +18405,12 @@ export class GameEngine {
 
     const sunAngle = computeSunAngle(this.visualElapsed)
     const elevation = Math.sin(sunAngle)
+    const enhanced = this.visualPolicy.mode === 'enhanced'
     const orbitalX = Math.cos(sunAngle) * SUN_ARC_RADIUS
-    const orbitalY = elevation * SUN_ARC_HEIGHT
-    const orbitalZ = Math.sin(sunAngle) * SUN_ARC_DEPTH
+    // The shared clock lingers around noon. Open the visual arc out there so
+    // morning rays still graze the hilltops and the noon sun clears the canopy.
+    const orbitalY = elevation * (enhanced ? 15 + 32 * smoothstep(.974, 1, elevation) : SUN_ARC_HEIGHT)
+    const orbitalZ = elevation * (enhanced ? 65 : SUN_ARC_DEPTH)
     const nightToTwilight = smoothstep(-0.18, 0.08, elevation)
     const twilightToDay = smoothstep(0.08, 0.6, elevation)
     this.nightFactor = computeNightFactor(this.visualElapsed)
@@ -18428,6 +18479,11 @@ export class GameEngine {
     this.sunDisc.material.opacity = smoothstep(-0.18, 0.04, elevation)
     this.moonDisc.material.opacity = smoothstep(-0.18, 0.08, -elevation)
     this.stars.material.opacity = this.nightFactor * this.nightFactor * 0.88
+    if (enhanced) {
+      this.sunDisc.material.color.multiplyScalar(2.6)
+      this.sunDisc.material.opacity *= smoothstep(.08, .21, this.sunDisc.position.y / CELESTIAL_DISC_DISTANCE)
+      this.moonDisc.material.opacity *= smoothstep(.08, .23, this.moonDisc.position.y / CELESTIAL_DISC_DISTANCE)
+    }
 
     for (let index = 0; index < this.torchLights.length; index += 1) {
       this.torchLights[index].intensity = THREE.MathUtils.lerp(1.4, 2.6, this.nightFactor)
@@ -18523,7 +18579,7 @@ export class GameEngine {
         ring.renderOrder = 2
         presenter.attachFactionRing(ring)
       }
-      presenter.attachContactShadow(this.artLibrary.createContactShadow({ radius: player ? 0.66 : 0.58 }))
+      presenter.attachContactShadow(this.artLibrary.createContactShadow({ radius: player ? 1.03 : .88, opacity: .57 }))
       return group
     }
     const keys = characterPartKeys(plan)
@@ -19161,7 +19217,7 @@ export class GameEngine {
       roughness: 0.55,
     })
     const canvas = this.artLibrary.acquireMaterial(`caravan:canvas:${key}`, {
-      color: enhanced ? gilded ? 0xc1ad83 : 0xb5a98d : gilded
+      color: enhanced ? gilded ? 0xf5b447 : 0xe48a53 : gilded
         ? mix(this.palette.warning, this.palette.surface, 0.62)
         : mix(this.palette.surface, this.palette.warning, 0.22),
       surface: 'cloth',
@@ -20520,6 +20576,14 @@ export class GameEngine {
     const budget = this.transientBudget
     budget.begin(this.visualPolicy, this.camera)
     budget.reserveEnvironment(this.atmosphereRoot)
+    if (this.meadowLights) {
+      const density = this.weatherEnabled
+        ? this.visualPolicy.density.foliage * (1 - this.artEnvironment.snow) * (1 - .62 * this.artEnvironment.rain) : 0
+      const focus = this.meadowLights.position.copy(this.player.position)
+      if (!this.onGround) focus.y = this.groundHeightAt(focus.x, focus.z)
+      this.meadowLights.update(this.visualElapsed, this.nightFactor, this.wind.direction, density)
+      budget.add(this.meadowLights, 'environment', 3)
+    }
     for (const flame of this.flames) budget.reserveEnvironment(flame)
     for (const entry of this.telegraphPool) budget.add(entry.mesh, 'tell', 200, true)
     for (const mesh of this.finaleTelegraphs) budget.add(mesh, 'tell', 200, true)
@@ -20545,6 +20609,7 @@ export class GameEngine {
   getTransientEffectInventory() {
     const sources: TransientSource[] = [
       this.weaponTrail, this.rain, this.snow,
+      ...(this.meadowLights ? [this.meadowLights] : []),
       ...this.particles.map((entry) => entry.mesh), ...this.inactiveGoreParticles.map((entry) => entry.mesh),
       ...this.decals.map((entry) => entry.mesh), ...this.damageNumberFx.map((entry) => entry.sprite),
       ...this.comicCalloutFx.map((entry) => entry.sprite), ...this.impactRayFx.map((entry) => entry.sprite),

@@ -49,10 +49,13 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
-import caravanKeyArt from './assets/caravan-key-art.svg'
+import { CaravanPanorama } from './game/ui/CaravanPanorama'
 import elfEmblem from './assets/factions/elf-emblem.svg'
 import guardEmblem from './assets/factions/guard-emblem.svg'
 import villainEmblem from './assets/factions/villain-emblem.svg'
+import elfPortrait from './assets/factions/elf-portrait.svg'
+import guardPortrait from './assets/factions/guard-portrait.svg'
+import villainPortrait from './assets/factions/villain-portrait.svg'
 import './App.css'
 import './game/ui/openingExperience.css'
 import { lockDocumentScroll } from './documentScrollLock'
@@ -366,6 +369,8 @@ const factionEmblems: Record<Faction, string> = {
   guard: guardEmblem,
   villain: villainEmblem,
 }
+
+const factionPortraits: Record<Faction, string> = { elf: elfPortrait, guard: guardPortrait, villain: villainPortrait }
 
 function FactionEmblem({ faction }: { faction: Faction }) {
   return (
@@ -1430,11 +1435,7 @@ export function MenuScreen({
 
   return (
     <main className="menu-screen">
-      <div className="menu-atmosphere" aria-hidden="true">
-        <div className="contour contour-a" />
-        <div className="contour contour-b" />
-        <div className="contour contour-c" />
-      </div>
+      <CaravanPanorama />
       <header className="hero-header">
         <div className="hackathon-tag">
           <Sparkles aria-hidden="true" />
@@ -1442,13 +1443,6 @@ export function MenuScreen({
         </div>
         <h1>КОРОВАНЫ</h1>
         <p className="hero-kicker">Джва года в разработке</p>
-        <img
-          className="hero-key-art"
-          src={caravanKeyArt}
-          alt=""
-          aria-hidden="true"
-          draggable={false}
-        />
         <p className="hero-copy">
           3Д-экшон, суть такова: каждый seed собирает 25 регионов, четыре зоны и
           отдельный путь для лесных эльфов, охраны дворца и злодея.
@@ -1532,11 +1526,7 @@ export function MenuScreen({
             const info = FACTION_INFO[faction]
             return (
               <article className={`faction-card ${faction}`} key={faction}>
-                <div className="faction-scenery" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </div>
+                <img className="faction-scenery" src={factionPortraits[faction]} alt="" draggable={false} />
                 <div className="faction-icon">
                   <FactionEmblem faction={faction} />
                 </div>

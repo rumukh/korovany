@@ -17,6 +17,17 @@ Theme, effect, audio and HUD controls follow the world preview and profile histo
 in a bottom **Настройки** section. DOM order matches the visual and keyboard order.
 The pause dialog retains its existing live controls.
 
+The menu paints two landscape layers on resize. The wagon, birds and drifting
+seeds sit between the title and the valley. Reduced motion turns off the
+parallax and animation. The menu does not start a run or hold a WebGL context.
+
+In the field, **foliage** controls meadow patches and young firs as well as
+the original undergrowth. **Weather** controls snow cover, wet surfaces and
+precipitation. Pollen and fireflies need both foliage and weather and give
+way to combat effects. Reduced motion freezes wind, water, cloud drift and
+lantern flicker and omits the motes. Time of day still follows its own switch.
+Night lighting, sky and river colour work without bloom.
+
 Mode and quality remain construction-scoped engine options for explicit
 diagnostic comparisons. They are not player preferences. Closing pause keeps the
 current engine and visuals. The existing **В главное меню** action saves the

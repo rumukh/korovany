@@ -16,6 +16,7 @@ export interface ArtAttributeLayout {
 }
 
 export type ArtMapping = 'uv' | 'world-xz' | 'world-triplanar'
+export type LandscapeDetail = 'grassland' | 'track' | 'cobbles' | 'rock' | 'timber' | 'canopy' | 'meadow' | 'lantern'
 
 export interface StylizedAtmosphere {
   readonly color: THREE.Color
@@ -47,6 +48,7 @@ export interface ArtShaderFeatures {
   readonly attributes: ArtAttributeLayout
   readonly mapping: ArtMapping
   readonly metersPerRepeat: number
+  readonly detail?: LandscapeDetail
   readonly shadowParticipation?: boolean
 }
 
@@ -92,7 +94,7 @@ export function validateArtDeformationLayout(source: THREE.Mesh): boolean {
 
 export function artShaderKey(features: ArtShaderFeatures): string {
   return [
-    features.enhanced ? 'enhanced' : 'legacy', features.mapping,
+    features.enhanced ? 'enhanced' : 'legacy', features.mapping, features.detail ?? '',
     ...['surfaceResponse', 'weatherResponse', 'wind', 'water', 'visibility']
       .map((key) => features.attributes[key as keyof ArtAttributeLayout] ? key : ''),
     features.shadowParticipation ? 'shadow-mask' : '',
@@ -163,7 +165,8 @@ export function validateArtGeometry(
     const features = getArtMaterialFeatures(material)
     if (!features) throw new Error('Render-source binding requires a stylized material')
     if ('vertexColors' in material && material.vertexColors) check('color', 3, 0, 1)
-    if ('map' in material && material.map && features.mapping === 'uv') check('uv', 2)
+    if ('map' in material && material.map && (features.mapping === 'uv' || features.detail === 'track' ||
+        features.attributes.water)) check('uv', 2)
     const layout = features.attributes
     if (layout.surfaceResponse) check(ART_SURFACE_ATTRIBUTE, 4, 0, 1)
     if (layout.weatherResponse) {

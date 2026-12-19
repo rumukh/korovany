@@ -583,7 +583,7 @@ test('enhanced world surfaces preserve physical ribbons, colliders and projected
   const enhanced = new GeneratedWorldRuntime(scene, blueprint, {
     art, visualPolicy: resolveVisualPolicy({ visualMode: 'enhanced' }),
   })
-  let ribbons = 0, courts = 0, contacts = 0
+  let ribbons = 0, courts = 0, contacts = 0, reeds = 0
   try {
     for (const region of blueprint.regions.filter((r) => r.biome === 'palace' ||
       blueprint.bridges.some((b) => b.regionId === r.id))) {
@@ -601,7 +601,26 @@ test('enhanced world surfaces preserve physical ribbons, colliders and projected
           assert.deepEqual(surface.geometry.getAttribute('position').array, old.geometry.getAttribute('position').array)
           assert.deepEqual(surface.geometry.index?.array, old.geometry.index?.array)
           assertSurfaceFollowsRenderedTerrain(surface, terrain, surface.name.startsWith('river:') ? 0.1 : 0)
+          if (surface.name.startsWith('river:')) {
+            const map = materialMap(surface)
+            assert.ok(map)
+            map.updateMatrix()
+            const uv = surface.geometry.getAttribute('uv')
+            const across = Array.from({ length: uv.count }, (_, i) =>
+              new THREE.Vector2().fromBufferAttribute(uv, i).applyMatrix3(map.matrix).x)
+            assert.ok(Math.abs(Math.min(...across)) < 1e-5 && Math.abs(Math.max(...across) - 1) < 1e-5,
+              'the shoreline shader must read the entire river as one bank-to-bank interval')
+          }
           ribbons++
+        }
+        if (surface instanceof THREE.InstancedMesh && surface.name.startsWith('dressing-cosmetic:reeds:')) {
+          const matrix = new THREE.Matrix4()
+          for (let i = 0; i < surface.count; i++) {
+            surface.getMatrixAt(i, matrix)
+            const { x, z } = new THREE.Vector3().setFromMatrixPosition(matrix)
+            assert.notEqual(enhanced.surfaces!.sample(x, z).material, 'bridge', 'reeds must not grow through the deck')
+            reeds++
+          }
         }
         if (surface.name.startsWith('paving:')) {
           assertSurfaceFollowsRenderedTerrain(surface, terrain, 0, false)
@@ -627,7 +646,7 @@ test('enhanced world surfaces preserve physical ribbons, colliders and projected
         assert.deepEqual(enhanced.collision.queryBounds(enhanced.bounds), original.collision.queryBounds(original.bounds))
       }
     }
-    assert.ok(ribbons > 0 && courts > 0 && contacts > 0)
+    assert.ok(ribbons > 0 && courts > 0 && contacts > 0 && reeds > 0)
   } finally {
     original.dispose(); enhanced.dispose(); art.dispose()
   }
@@ -693,6 +712,8 @@ test('enhanced road and paving receivers do not bury the joined-opening contact 
     assert.ok(roadMaterial instanceof THREE.MeshStandardMaterial && terrainMaterial instanceof THREE.MeshStandardMaterial)
     assert.ok(roads.every((mesh) => mesh.material === roadMaterial), 'one scoped material, not one per region')
     assert.notEqual(roadMaterial, terrainMaterial, 'road depth bias must not mutate the shared terrain')
+    assert.notEqual(roadMaterial.customProgramCacheKey(), terrainMaterial.customProgramCacheKey(),
+      'wheel tracks and meadow ground share a map, not a shader program')
     assert.equal(roadMaterial.map, terrainMaterial.map, 'the new material borrows the existing world texture')
     assert.ok(roadMaterial.map)
     let materialDisposals = 0, textureDisposals = 0
@@ -702,6 +723,67 @@ test('enhanced road and paving receivers do not bury the joined-opening contact 
     assert.equal(materialDisposals, 1)
     assert.equal(textureDisposals, 1, 'the shared map has one runtime owner despite two materials')
   } finally { runtime.dispose(); art.dispose() }
+})
+
+test('meadow roots follow visible triangles and survive density changes and a streaming round trip', () => {
+  const scene = new THREE.Scene(), blueprint = generateWorld(20260906)
+  const art = new StylizedArtLibrary({ enhanced: true, ink: { player: 0, enemy: 0, interactable: 0, landmark: 0 } })
+  const world = new GeneratedWorldRuntime(scene, blueprint, { art, visualPolicy: resolveVisualPolicy({}), decorationDensity: 1 })
+  try {
+    const start = world.getStartPosition('elf')
+    world.update({ focus: start, deltaSeconds: 0 })
+    const id = world.currentRegionId!
+    const root = regionRoot(scene, id)!
+    const terrain = root.getObjectByName(`terrain:${id}`)
+    assert.ok(terrain instanceof THREE.Mesh)
+    const patches = root.children.filter((mesh): mesh is THREE.InstancedMesh =>
+      mesh instanceof THREE.InstancedMesh && mesh.name.startsWith('dressing-cosmetic:ground-meadow:'))
+    assert.ok(patches.length > 1)
+    const map = materialMap(patches[0])
+    assert.ok(map instanceof THREE.DataTexture)
+    const matrix = new THREE.Matrix4(), point = new THREE.Vector3()
+    const normal = new THREE.Vector3()
+    for (const patch of patches) {
+      assert.ok(patch.count > 0 && patch.count <= patch.instanceMatrix.count)
+      assert.equal(materialMap(patch), map)
+      for (let i = 0; i < patch.count; i += 37) {
+        patch.getMatrixAt(i, matrix)
+        point.setFromMatrixPosition(matrix)
+        assert.ok(Math.abs(point.y - renderedTerrainHeight(terrain, point.x, point.z)) < 1e-4)
+        const height = world.projectGroundMarker(point.x, point.z, normal)
+        assert.ok(height !== undefined && Math.abs(point.y - height) < 1e-4)
+        assert.ok(normal.y > 0 && Math.abs(normal.length() - 1) < 1e-6)
+        const surface = world.surfaces!.sample(point.x, point.z)
+        assert.ok(surface.road < .9 && surface.material !== 'bridge' && surface.material !== 'water')
+      }
+    }
+    const grove = root.getObjectByName(`dressing-cosmetic:fir-grove:${id}`)
+    assert.ok(grove instanceof THREE.InstancedMesh)
+    const original = patches[0], count = original.count
+    const before = original.instanceMatrix.array.slice(0, count * 16)
+    const colliders = colliderIds(world)
+    world.setDecorationDensity(0)
+    assert.ok([grove, ...patches].every((mesh) => !mesh.visible && mesh.count === 0))
+    world.setDecorationDensity(.5)
+    assert.equal(original.count, Math.floor(count / 2))
+    assert.deepEqual(colliderIds(world), colliders)
+    let released = 0
+    original.addEventListener('dispose', () => { released++ })
+    world.update({ focus: world.getRegionCenter(regionAt(blueprint, 2, 2).id)!, deltaSeconds: 0 })
+    assert.equal(released, 1)
+    assert.equal(world.projectGroundMarker(start.x, start.z, normal), undefined)
+    world.setDecorationDensity(1)
+    world.update({ focus: start, deltaSeconds: 0 })
+    const rebuilt = scene.getObjectByName(original.name)
+    assert.ok(rebuilt instanceof THREE.InstancedMesh)
+    assert.equal(rebuilt.count, count)
+    assert.deepEqual(rebuilt.instanceMatrix.array.slice(0, count * 16), before)
+    assert.equal(materialMap(rebuilt), map)
+    let disposed = 0
+    map.addEventListener('dispose', () => { disposed++ })
+    world.dispose()
+    assert.equal(disposed, 1)
+  } finally { world.dispose(); art.dispose() }
 })
 
 test('map markers reveal discovered sites and current region without global spoilers', () => {
