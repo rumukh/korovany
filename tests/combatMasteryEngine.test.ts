@@ -27,7 +27,7 @@ import {
 import type { LookGesture } from '../src/game/input/CombatInput.ts'
 import { BowAim, type BowAimSource } from '../src/game/input/BowAim.ts'
 import { CameraVisibility } from '../src/game/cameraVisibility.ts'
-import type { SoundCue } from '../src/game/AudioDirector.ts'
+import { AudioDirector, type SoundCue } from '../src/game/AudioDirector.ts'
 import { createFinaleIdentity, createFinaleState } from '../src/game/world/FinaleDirector.ts'
 import { generateWorld } from '../src/game/world/WorldGenerator.ts'
 import { CAMERA_DEFAULT_PITCH, CAMERA_PIVOT_HEIGHT, cameraOrbitDistance } from '../src/game/cameraAccents.ts'
@@ -97,6 +97,7 @@ interface Attacker extends CombatActor {
 }
 
 interface EngineProbe {
+  start(): void
   faction: Faction
   keys: Set<string>
   player: THREE.Group
@@ -584,6 +585,62 @@ test('bow elevation follows pitch while walking and evasion stay horizontal and 
     arrow.mesh.geometry.dispose()
     const materials = Array.isArray(arrow.mesh.material) ? arrow.mesh.material : [arrow.mesh.material]
     materials.forEach((material) => material.dispose())
+  }
+})
+
+test('launch absorbs audio device setup before the first step without an early sound or a second clock', (t) => {
+  const events: string[] = []
+  const install = (key: string, value: unknown) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  const activation = { isActive: false }
+  install('navigator', { userActivation: activation })
+  install('requestAnimationFrame', () => 1)
+  install('window', {
+    requestIdleCallback: () => 1, cancelIdleCallback() {},
+    setInterval() { events.push('score'); return 2 },
+    clearInterval() {},
+  })
+  const node = () => {
+    const param = { value: 0, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} }
+    return { connect() {}, disconnect() {}, gain: param, frequency: param, Q: param, delayTime: param,
+      threshold: param, knee: param, ratio: param, attack: param, release: param }
+  }
+  install('AudioContext', class extends EventTarget {
+    state = 'running'
+    sampleRate = 8000
+    currentTime = 0
+    constructor() { super(); events.push('device') }
+    createGain = node
+    createDynamicsCompressor = node
+    createBiquadFilter = node
+    createConvolver = node
+    createDelay = node
+    createBuffer(_channels: number, length: number) { return { getChannelData: () => new Float32Array(length) } }
+    async close() { events.push('close') }
+  })
+  for (const active of [true, false]) {
+    activation.isActive = active
+    events.length = 0
+    const { engine } = fixture('guard')
+    const audio = new AudioDirector({ musicMuted: true })
+    Object.assign(engine, { audio, clock: { start() { events.push('clock') } },
+      resumeAudio: Reflect.get(GameEngine.prototype, 'resumeAudio') })
+    engine.start()
+    audio.play({ cue: 'swing' })
+    assert.equal(audio.getDiagnostics().activeVoices, 0)
+    assert.deepEqual(events, active ? ['device', 'clock'] : ['clock'])
+    activation.isActive = true
+    engine.setInput('KeyW', true)
+    engine.setInput('KeyS', true)
+    assert.ok(audio.getDiagnostics().schedulerActive)
+    audio.destroy()
+    assert.deepEqual(events, active ? ['device', 'clock', 'score', 'close'] : ['clock', 'device', 'score', 'close'])
   }
 })
 

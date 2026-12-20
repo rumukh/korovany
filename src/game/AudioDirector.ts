@@ -728,9 +728,11 @@ export class AudioDirector {
 
   resume(): void {
     if (this.destroyed) return
-    if (!this.context) this.createContext()
+    if (!this.context) this.prime()
     const context = this.context
-    if (!context || context.state === 'running' || context.state === 'closed') return
+    if (!context || context.state === 'closed') return
+    if (this.musicTimer === null) this.startPlayback(context)
+    if (context.state === 'running') return
     void context.resume().then(() => {
       if (!this.destroyed) this.updateBusTargets()
     }).catch((error: unknown) => {
@@ -740,7 +742,7 @@ export class AudioDirector {
 
   play(request: SoundRequest): void {
     const context = this.context
-    if (this.destroyed || !context || context.state !== 'running') return
+    if (this.destroyed || this.musicTimer === null || !context || context.state !== 'running') return
     const recipeDefinition = AUDIO_RECIPES[request.cue]
     const category = request.category ?? recipeDefinition.category
     if (category === 'gameplay' && (this.paused || this.ended)) return
@@ -960,7 +962,9 @@ export class AudioDirector {
     }
   }
 
-  private createContext(): void {
+  /** Prepare the device and hall while launching, without starting a source or the score clock. */
+  prime(): void {
+    if (this.destroyed || this.context) return
     let context: AudioContext
     try {
       context = this.contextFactory()
@@ -1011,6 +1015,9 @@ export class AudioDirector {
       noise: this.sharedNoiseBuffer,
       track: (sources, nodes) => this.trackMusicVoice(sources, nodes),
     }
+  }
+
+  private startPlayback(context: AudioContext): void {
     this.prepareMusicSamples(this.pendingMusicContext, true)
     this.applyRoomTone(context.currentTime, 0)
     this.musicWaiting = true

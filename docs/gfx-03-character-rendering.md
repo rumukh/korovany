@@ -161,6 +161,11 @@ Ordinary movement, fleeing, charges and finales use the same distance clock.
 The fastest catch-up runs are capped at 15 radians of phase per second; a
 blocked movement request advances no phase.
 
+The first movement input used to open the audio device and build the reverb
+graph synchronously. When the launch gesture is still active, `GameEngine.start`
+now prepares them before starting the frame clock. Playback and scheduling
+still wait for gameplay input. Launches without activation keep lazy setup.
+
 `FootStep` distinguishes support and swing even when the stride has the same
 value on both halves of a cycle. A planted foot resists sliding in world space
 and releases on a turn or long displacement. The two-bone solve starts at the

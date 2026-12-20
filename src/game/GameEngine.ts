@@ -3549,6 +3549,9 @@ export class GameEngine {
   }
 
   start(): void {
+    // Open the audio device on the launch gesture, outside the first movement frame.
+    // Playback still waits for gameplay input; other launches retain lazy creation.
+    if (navigator.userActivation?.isActive) this.audio.prime()
     this.clock.start()
     this.frameHandle = requestAnimationFrame(this.loop)
   }
