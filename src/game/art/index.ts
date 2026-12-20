@@ -275,6 +275,14 @@ export {
 } from './LegacyBowPresentation.ts'
 
 export {
+  animalBody,
+  animalHead,
+  flightFeathers,
+  songbird,
+  wolfBrush,
+} from './AnimalKit.ts'
+
+export {
   CreaturePresenter,
   createCreatureLeg,
   creaturePresenter,

@@ -36,6 +36,7 @@ import {
 import {
   createMeleePresentation,
   sampleMeleePresentation,
+  sampleWindup,
   type MeleePresentation,
 } from './art/MeleePresentation.ts'
 import {
@@ -69,7 +70,11 @@ import {
   buildBirdBody,
   buildBirdFoot,
   buildBirdWing,
-  buildArticulatedBirdWing,
+  animalBody,
+  animalHead,
+  flightFeathers,
+  songbird,
+  wolfBrush,
   buildCharacterSkeleton,
   buildCloak,
   chestGaitYaw,
@@ -3422,6 +3427,14 @@ export class GameEngine {
     this.cameraYaw =
       restoredHeading ??
       getFactionStartHeading(this.generatedBlueprint, faction, this.player.position)
+    const playerPresenter = characterPresenter(this.player)
+    if (playerPresenter) {
+      if (restoredHeading === undefined) {
+        const forward = this.getAimDirection()
+        this.player.rotation.y = Math.atan2(forward.x, forward.z)
+      }
+      playerPresenter.faceTravel(0, true, false)
+    }
     const restoredSquad = restoreSquadCommandState(
       restoredDirector?.squadCommand,
       createSquadCommandState({
@@ -8436,7 +8449,8 @@ export class GameEngine {
   private updatePlayer(delta: number): void {
     if (this.bowAiming && (this.health <= 0 ||
         (this.body.leftArm === 'missing' && this.body.rightArm === 'missing'))) this.cancelBowAim()
-    ;(characterPresenter(this.player) ?? this.legacyBowPresentation)?.advanceActionPresentation(delta,
+    const presenter = characterPresenter(this.player)
+    ;(presenter ?? this.legacyBowPresentation)?.advanceActionPresentation(delta,
       !this.bowAiming && this.activePlayerAttackKind !== 'arrow')
     const wasOnGround = this.onGround
     const forward = this.getAimDirection()
@@ -8501,6 +8515,8 @@ export class GameEngine {
       this.stamina = Math.min(this.maxStamina, this.stamina + delta * 16)
     }
 
+    let motion = 0
+    let travelYaw: number | undefined
     if (evading) {
       const startX = this.player.position.x
       const startZ = this.player.position.z
@@ -8511,6 +8527,7 @@ export class GameEngine {
       const progress = 1 - this.combatMastery.evadeRemaining / EVADE_DURATION
       const stepPose = travelled > 0.001 ? Math.sin(progress * Math.PI) : 0
       if (travelled > 0.001) this.player.rotation.y = Math.atan2(movedX, movedZ)
+      presenter?.playerStride(delta, this.playerGaitPhase, 0)
       this.animateCharacter(this.player, this.samplePlayerPose(stepPose * 0.62))
       const torso = this.player.getObjectByName('torso-pivot')
       if (torso) torso.rotation.x += stepPose * (this.reducedMotion ? 0.08 : 0.22)
@@ -8527,15 +8544,20 @@ export class GameEngine {
       this.player.rotation.y = this.shieldActive
         ? Math.atan2(forward.x, forward.z)
         : Math.atan2(move.x, move.z)
-      const travelled = Math.hypot(this.player.position.x - startX, this.player.position.z - startZ)
+      const movedX = this.player.position.x - startX
+      const movedZ = this.player.position.z - startZ
+      const travelled = Math.hypot(movedX, movedZ)
+      if (travelled > .0001) travelYaw = Math.atan2(movedX, movedZ)
       const gaitSpeed = PLAYER_WALK_SPEED * (sprinting ? 1.65 : 1)
       this.playerGaitPhase = (this.playerGaitPhase + travelled * (sprinting ? 15 : 10) / gaitSpeed) % (Math.PI * 2)
-      const motion = delta > 0 ? Math.min(1, travelled / (speed * delta)) : 0
-      const stride = this.onGround ? Math.sin(this.playerGaitPhase) * 0.62 * motion : 0
+      if (this.onGround && speed * delta > 0) motion = Math.min(1, travelled / (speed * delta))
+    } else if (this.shieldActive) {
+      this.player.rotation.y = Math.atan2(forward.x, forward.z)
+    }
+    if (!evading) {
+      const stride = presenter ? presenter.playerStride(delta, this.playerGaitPhase, motion)
+        : Math.sin(this.playerGaitPhase) * 0.62 * motion
       this.animateCharacter(this.player, this.samplePlayerPose(stride))
-    } else {
-      if (this.shieldActive) this.player.rotation.y = Math.atan2(forward.x, forward.z)
-      this.animateCharacter(this.player, this.samplePlayerPose(0))
     }
 
     const jumpHeld = this.keys.has('Space')
@@ -8572,16 +8594,17 @@ export class GameEngine {
     )
     this.airborneTime = airborneUpdate.airborneTime
     if (airborneUpdate.landed) this.queueCameraAccent('land', -1.4, 0.16)
-    const presenter = characterPresenter(this.player)
     if (this.bowAiming) this.resolveBowAim()
     if (presenter) {
       const pose = this.playerPose
+      presenter.faceTravel(delta, this.bowAiming || this.shieldActive, this.melee.phase !== 'idle', travelYaw)
       if (this.faction === 'guard') this.updateShieldPose()
       presenter.syncAttachments()
       presenter.poseArrowRecovery()
       presenter.poseSupport(Math.max(pose.anticipation, pose.attack * 0.8))
       presenter.secondaryMotion(delta, pose.stride, pose.attack, this.reducedMotion)
-      presenter.ground(delta, this.characterHeightSample, this.onGround && !evading, 0, pose.stride)
+      presenter.ground(delta, this.characterHeightSample, this.onGround && !evading,
+        presenter.anatomy.bodyPivot.position.y, this.playerGaitPhase, motion * speed)
     }
     this.presentBowAim()
   }
@@ -8705,8 +8728,7 @@ export class GameEngine {
   private animateFinaleActor(actor: Actor, delta: number, travelled: number): void {
     actor.visualSpeed = delta > 0 ? travelled / delta : 0
     actor.motionBlend = THREE.MathUtils.damp(actor.motionBlend, Math.min(1.2, actor.visualSpeed / 3), 10, delta)
-    actor.gaitPhase += travelled * actorGaitCadence(actor.role)
-    actor.stride = THREE.MathUtils.damp(actor.stride, Math.sin(actor.gaitPhase) * 0.62 * actor.motionBlend, 15, delta)
+    this.advanceActorGait(actor, travelled, delta)
     actor.velocity.set(0, 0, 0)
     this.animateActorCharacter(actor, delta, 0)
     this.updateChampionAura(actor)
@@ -8996,6 +9018,14 @@ export class GameEngine {
     for (const mesh of this.finaleTelegraphs) {
       mesh.material.opacity = 0.42 + finaleProgress(this.finale) * 0.35
     }
+  }
+
+  private advanceActorGait(actor: Actor, travelled: number, delta: number): void {
+    // Squad catch-up and a boar's charge lengthen the stride rather than
+    // spinning the feet faster than a sprint. A blocked actor advances zero.
+    actor.gaitPhase += Math.min(travelled * actorGaitCadence(actor.role), 15 * delta)
+    const desiredStride = Math.sin(actor.gaitPhase) * 0.62 * actor.motionBlend
+    actor.stride = THREE.MathUtils.damp(actor.stride, desiredStride, 15, delta)
   }
 
   /** Stops movement state together so stale speed cannot restart a gait after an action. */
@@ -9562,9 +9592,7 @@ export class GameEngine {
       const roleSpeed = Math.max(actor.speed, 0.1)
       const desiredMotionBlend = THREE.MathUtils.clamp(actor.visualSpeed / roleSpeed, 0, 1.18)
       actor.motionBlend = THREE.MathUtils.damp(actor.motionBlend, desiredMotionBlend, 9, delta)
-      actor.gaitPhase += travelled * actorGaitCadence(actor.role)
-      const desiredStride = Math.sin(actor.gaitPhase) * 0.62 * actor.motionBlend
-      actor.stride = THREE.MathUtils.damp(actor.stride, desiredStride, 15, delta)
+      this.advanceActorGait(actor, travelled, delta)
 
       const turnDirection =
         actualSpeed > 0.08
@@ -9863,13 +9891,7 @@ export class GameEngine {
       9,
       delta,
     )
-    actor.gaitPhase += travelled * actorGaitCadence(actor.role)
-    actor.stride = THREE.MathUtils.damp(
-      actor.stride,
-      Math.sin(actor.gaitPhase) * 0.62 * actor.motionBlend,
-      15,
-      delta,
-    )
+    this.advanceActorGait(actor, travelled, delta)
     this.animateActorCharacter(actor, delta, 0)
     if (
       isBeastRole(actor.role) &&
@@ -9930,9 +9952,9 @@ export class GameEngine {
       actor.mesh.position.y = this.groundHeightAt(actor.mesh.position.x, actor.mesh.position.z)
     }
     actor.mesh.rotation.y = Math.atan2(actor.chargeDirection.x, actor.chargeDirection.z)
-    actor.motionBlend = 1.18
-    actor.gaitPhase += travelled * actorGaitCadence(actor.role)
-    actor.stride = Math.sin(actor.gaitPhase) * 0.62
+    actor.visualSpeed = delta > 0 ? travelled / delta : 0
+    actor.motionBlend = THREE.MathUtils.damp(actor.motionBlend, travelled > 0 ? 1.18 : 0, 14, delta)
+    this.advanceActorGait(actor, travelled, delta)
     this.animateActorCharacter(actor, delta, 0)
     this.resolveBoarChargeContact(actor)
     // A charge that hits a wall ends there rather than grinding along it.
@@ -12837,6 +12859,7 @@ export class GameEngine {
    * "run away" has one implementation in this layer rather than three.
    */
   private updateWildlifeProp(prop: WildlifeProp, delta: number): void {
+    const startX = prop.mesh.position.x, startZ = prop.mesh.position.z
     const startle = this.nearestWildlifeThreat(prop)
     const radius = prop.kind === 'deer' ? DEER_STARTLE_RADIUS : BIRD_STARTLE_RADIUS
     const bonus =
@@ -12876,7 +12899,7 @@ export class GameEngine {
       if (prop.velocity.lengthSq() > 0.001) {
         prop.mesh.rotation.y = Math.atan2(prop.velocity.x, prop.velocity.z)
       }
-      this.animateWildlife(prop, true, delta)
+      this.animateWildlife(prop, true, delta, Math.hypot(prop.mesh.position.x - startX, prop.mesh.position.z - startZ))
       // A bird that has finished climbing is ~19 m up and 27 m out, which is nowhere near
       // `WILDLIFE_DESPAWN_RADIUS`. Letting it fall through to the landed branch below
       // would hard-assign its `y` to ground height and teleport it straight down in one
@@ -12890,7 +12913,7 @@ export class GameEngine {
       prop.mesh.position.y =
         this.groundHeightAt(prop.mesh.position.x, prop.mesh.position.z) +
         Math.max(0, Math.sin(this.elapsed * 6 + prop.phase)) * 0.16
-      this.animateWildlife(prop, false, delta)
+      this.animateWildlife(prop, false, delta, 0)
       return
     }
 
@@ -12917,7 +12940,7 @@ export class GameEngine {
     } else {
       prop.wanderTimer = 0
     }
-    this.animateWildlife(prop, false, delta)
+    this.animateWildlife(prop, false, delta, Math.hypot(prop.mesh.position.x - startX, prop.mesh.position.z - startZ))
   }
 
   /** Closest thing worth running from: the player, or anything on the actor list. */
@@ -12937,10 +12960,10 @@ export class GameEngine {
     return { position, distance: best }
   }
 
-  private animateWildlife(prop: WildlifeProp, panicking: boolean, delta: number): void {
+  private animateWildlife(prop: WildlifeProp, panicking: boolean, delta: number, travelled: number): void {
     const presenter = creaturePresenter(prop.mesh)
     if (presenter) {
-      presenter.poseWildlife(this.elapsed + prop.phase, panicking, delta, this.characterHeightSample)
+      presenter.poseWildlife(this.elapsed + prop.phase, panicking, delta, travelled, this.characterHeightSample)
       return
     }
     if (prop.kind === 'bird') {
@@ -12994,8 +13017,18 @@ export class GameEngine {
     body.name = 'deer-body'
     body.position.y = 0.9
     group.add(body)
-    body.add(new THREE.Mesh(build('deer-body', () => buildDeerBody()), hide))
-    body.add(new THREE.Mesh(build('deer-crown', () => buildDeerCrown()), dark))
+    if (enhanced) {
+      const torso = new THREE.Mesh(this.acquireArtGeometry('deer:coat', () => animalBody('deer')), hide)
+      torso.name = 'torso'
+      body.add(torso)
+      const head = new THREE.Mesh(this.acquireArtGeometry('deer:head', () => animalHead('deer')), hide)
+      head.name = 'deer-neck'
+      head.position.set(0, .047, .538)
+      body.add(head)
+    } else {
+      body.add(new THREE.Mesh(build('deer-body', () => buildDeerBody()), hide))
+      body.add(new THREE.Mesh(build('deer-crown', () => buildDeerCrown()), dark))
+    }
 
     const legs = new THREE.Group()
     legs.name = 'legs'
@@ -13040,7 +13073,8 @@ export class GameEngine {
     const build = (key: string, factory: () => THREE.BufferGeometry) =>
       this.acquireArtGeometry(key, factory)
 
-    const body = new THREE.Mesh(build('bird-body', () => buildBirdBody()), feather)
+    const body = new THREE.Mesh(enhanced ? this.acquireArtGeometry('bird:redbreast', songbird)
+      : build('bird-body', () => buildBirdBody()), feather)
     body.position.y = 0.2
     group.add(body)
     const beak = new THREE.Mesh(
@@ -13048,6 +13082,10 @@ export class GameEngine {
       beakMaterial,
     )
     beak.position.set(0, 0.32, 0.29)
+    if (enhanced) {
+      beak.position.set(0, .299, .272)
+      beak.scale.set(.74, .83, .59)
+    }
     beak.rotation.x = Math.PI / 2
     group.add(beak)
     const wings = enhanced ? new THREE.Group() : new THREE.Mesh(build('bird-wing', () => buildBirdWing()), feather)
@@ -13059,7 +13097,7 @@ export class GameEngine {
         const joint = new THREE.Group()
         joint.name = side < 0 ? 'leftWing' : 'rightWing'
         joint.position.x = side * 0.06
-        const wing = new THREE.Mesh(this.acquireArtGeometry(`articulated-wing:${side}`, () => buildArticulatedBirdWing(side)), feather)
+        const wing = new THREE.Mesh(this.acquireArtGeometry(`articulated-wing:${side}`, () => flightFeathers(side)), feather)
         joint.add(wing)
         wings.add(joint)
         const foot = new THREE.Group()
@@ -13068,6 +13106,10 @@ export class GameEngine {
         foot.add(new THREE.Mesh(this.acquireArtGeometry('articulated-bird-foot', buildBirdFoot), beakMaterial))
         group.add(foot)
       }
+      const pivot = new THREE.Group()
+      pivot.name = 'body-pivot'
+      pivot.add(...group.children)
+      group.add(pivot)
       this.creaturePresenters.add(new CreaturePresenter(group, this.artLibrary, this.artGeometry, 'illustrated-bird'))
     }
     group.traverse((object) => {
@@ -19104,6 +19146,7 @@ export class GameEngine {
     const pelvisPivot = mesh.getObjectByName('pelvis-pivot')
     if (pelvisPivot) pelvisPivot.rotation.z = stance * 0.4
 
+    const presenter = characterPresenter(mesh)
     const rig = mesh.userData.rig as CharacterRig | undefined
     if (rig) {
       const armLength = variation.around(1, 0.05)
@@ -19115,6 +19158,7 @@ export class GameEngine {
       }
       if (rig.leftLeg) rig.leftLeg.rotation.z = -rig.legSplay - stance
       if (rig.rightLeg) rig.rightLeg.rotation.z = rig.legSplay + stance
+      if (presenter) rig.legSplay += stance
       // The hand moved, so the rest pose of the weapon has to move with it.
       rig.upperArm *= armLength
       rig.forearm *= armLength
@@ -19131,7 +19175,6 @@ export class GameEngine {
     // live in one place in `CharacterKit` so a Node test can drive the real code
     // instead of a copy of its arithmetic. See `setCharacterShoulderWidth`.
     setCharacterShoulderWidth(torsoPivot, mesh.getObjectByName('neck-pivot'), shoulders)
-    const presenter = characterPresenter(mesh)
     if (presenter) {
       presenter.syncAttachments()
       presenter.poseSupport(0)
@@ -19225,6 +19268,7 @@ export class GameEngine {
     const hide = this.artLibrary.acquireMaterial('caravan:hide', {
       color: enhanced ? 0xa99475 : mix(this.palette.warning, this.palette.text, 0.56),
       surface: 'cloth',
+      roughness: enhanced ? .98 : undefined,
     })
     const leather = this.artLibrary.acquireMaterial('caravan:leather', {
       color: enhanced ? 0x4f382a : mix(this.palette.warning, this.palette.bg, 0.7),
@@ -19310,10 +19354,12 @@ export class GameEngine {
       ox.name = 'draft-ox'
       ox.position.set(WAGON_RIG.oxX, 0, side * WAGON_RIG.oxZ)
       const body = new THREE.Mesh(enhanced
-        ? this.acquireArtGeometry('articulated-ox-body', () => buildOxBody(true))
+        ? this.acquireArtGeometry('articulated-ox-body', () => animalBody('ox'))
         : build('ox-body', () => buildOxBody()), hide)
+      if (enhanced) body.name = 'torso'
       ox.add(body)
-      const head = new THREE.Mesh(build('ox-head', () => buildOxHead()), hide)
+      const head = new THREE.Mesh(enhanced ? this.acquireArtGeometry('articulated-ox-head', () => animalHead('ox'))
+        : build('ox-head', () => buildOxHead()), hide)
       head.name = 'ox-head'
       head.position.set(0, WAGON_RIG.oxHeadY, WAGON_RIG.oxHeadZ)
       head.rotation.x = 0.22
@@ -19330,6 +19376,10 @@ export class GameEngine {
           ox.add(leg.upper)
           legs.push(leg)
         }
+        const pivot = new THREE.Group()
+        pivot.name = 'body-pivot'
+        pivot.add(...ox.children)
+        ox.add(pivot)
         this.creaturePresenters.add(new CreaturePresenter(ox, this.artLibrary, this.artGeometry, 'illustrated-ox', legs))
       }
       const shadow = this.artLibrary.createContactShadow({ radius: 1.05 })
@@ -19361,6 +19411,10 @@ export class GameEngine {
         frame.add(child)
       }
       group.add(frame)
+      const facing = new THREE.Group()
+      facing.name = 'wagon-turn-pivot'
+      facing.add(...group.children)
+      group.add(facing)
       this.creaturePresenters.add(new CreaturePresenter(group, this.artLibrary, this.artGeometry,
         `illustrated-wagon:${key}`, [], ['cargo']))
       this.wagonPresenters.add(new WagonPresenter(group))
@@ -19386,6 +19440,7 @@ export class GameEngine {
    */
   private createBeast(role: BeastRole): THREE.Group {
     const kind = role as BeastKind
+    const enhanced = this.visualPolicy.mode === 'enhanced'
     const rig = BEAST_RIG[kind]
     const {
       root: group,
@@ -19409,7 +19464,8 @@ export class GameEngine {
       this.acquireArtGeometry(key, factory)
 
     const torso = new THREE.Mesh(
-      build(`beast-body:${role}`, () => buildBeastBody(kind)),
+      enhanced ? this.acquireArtGeometry(`animal-body:${role}`, () => animalBody(kind))
+        : build(`beast-body:${role}`, () => buildBeastBody(kind)),
       hideMaterial,
     )
     torso.name = 'torso'
@@ -19417,7 +19473,8 @@ export class GameEngine {
     torsoPivot.add(torso)
 
     const head = new THREE.Mesh(
-      build(`beast-head:${role}`, () => buildBeastHead(kind)),
+      enhanced ? this.acquireArtGeometry(`animal-head:${role}`, () => animalHead(kind))
+        : build(`beast-head:${role}`, () => buildBeastHead(kind)),
       hideMaterial,
     )
     head.name = 'head'
@@ -19460,7 +19517,8 @@ export class GameEngine {
     tailPivot.name = 'tail-pivot'
     tailPivot.position.set(0, rig.tailY, rig.tailZ)
     const tail = new THREE.Mesh(
-      build(`beast-tail:${role}`, () => buildBeastTail(kind)),
+      enhanced && kind === 'wolf' ? this.acquireArtGeometry('animal:wolf-brush', wolfBrush)
+        : build(`beast-tail:${role}`, () => buildBeastTail(kind)),
       darkMaterial,
     )
     tailPivot.add(tail)
@@ -20910,11 +20968,12 @@ export class GameEngine {
 
     // Legs. A knee only bends one way, and it bends on the leg that is swinging
     // forward, which is the difference between walking and skating.
-    const legStride = characterPresenter(group) ? pose.stride : stride
+    const presenter = characterPresenter(group)
+    const legStride = presenter ? pose.stride : stride
     const leftX = legStride
     const rightX = -legStride
-    if (rig.leftLeg) rig.leftLeg.rotation.x = leftX
-    if (rig.rightLeg) rig.rightLeg.rotation.x = rightX
+    if (rig.leftLeg) rig.leftLeg.rotation.set(leftX, 0, presenter ? -rig.legSplay : rig.leftLeg.rotation.z)
+    if (rig.rightLeg) rig.rightLeg.rotation.set(rightX, 0, presenter ? rig.legSplay : rig.rightLeg.rotation.z)
     if (rig.leftKnee) {
       rig.leftKnee.rotation.x = 0.04 + Math.max(0, -leftX) * 1.15 + pose.stagger * 0.5
     }
@@ -20955,7 +21014,7 @@ export class GameEngine {
       this.animatePlayerPosture(group, rig, playerAttack)
       if (this.faction === 'guard') this.updateShieldPose()
     }
-    characterPresenter(group)?.syncAttachments()
+    presenter?.syncAttachments()
   }
 
   private animatePlayerPosture(
@@ -20964,17 +21023,23 @@ export class GameEngine {
     pose: CharacterPose & MeleePresentation,
   ): void {
     const motion = this.reducedMotion ? 0.45 : 1
-    const twist = pose.twist * rig.mainHand * motion
-    const forwardLean = (this.isSprinting ? 0.1 : 0.035) * Math.abs(pose.stride)
-    applyChestPose(rig.torsoPivot, rig.lean + forwardLean + pose.drive * motion, twist, 0)
+    const weight = this.bowAiming || this.shieldActive ? 0 : pose.stride * motion
+    const twist = pose.twist * rig.mainHand * motion - weight * .105
+    const forwardLean = (.039 + (this.isSprinting ? .06 : 0)) * weight * weight
+    const roll = weight * .038
+    applyChestPose(rig.torsoPivot, rig.lean + forwardLean + pose.drive * motion, twist, roll)
+    if (characterPresenter(group)) {
+      const breath = this.bowAiming || this.reducedMotion ? 0 : Math.sin(this.elapsed * 1.72)
+      rig.torsoPivot.scale.y = 1 + breath * .007
+    }
     const pelvis = group.getObjectByName('pelvis-pivot')
-    if (pelvis) pelvis.rotation.y = -twist * 0.28
+    if (pelvis) pelvis.rotation.y = -twist * 0.28 + weight * .058
     const body = group.getObjectByName('body-pivot')
     if (body) body.position.y = -Math.pow(Math.min(1, Math.abs(pose.stride) / 0.62), 2) * 0.065
     const head = group.getObjectByName('head-pivot')
     if (head) {
       applyHeadPose(head, -forwardLean * 0.35,
-        solveHeadYaw(rig.torsoPivot.rotation.x, twist, 0, -forwardLean * 0.35, 0), 0)
+        solveHeadYaw(rig.torsoPivot.rotation.x, twist, roll, -forwardLean * 0.35, 0), -roll * .65)
     }
   }
 
@@ -21073,7 +21138,8 @@ export class GameEngine {
         pelvisPivot,
         headPivot,
       })
-      creaturePresenter(actor.mesh)?.poseFeet(delta, pose.stride, this.characterHeightSample)
+      creaturePresenter(actor.mesh)?.poseFeet(delta, actor.gaitPhase, actor.motionBlend, this.characterHeightSample,
+        THREE.MathUtils.smoothstep(actor.visualSpeed, 5.5, 10), pose.attack * .7 - pose.anticipation * .35 - pose.stagger * .5)
       return
     }
 
@@ -21126,8 +21192,8 @@ export class GameEngine {
       // The damping is on the *body*-space angle and the conversion is instantaneous,
       // which is what `actor.headYaw` is for. A frame change is not a motion: damping
       // the converted angle leaves the head chasing the chest's gait twist a fraction
-      // of a second late, measured as 2.0 degrees of wobble at a soldier's real
-      // 4.00 Hz cadence.
+      // of a second late, measured as 2.84 degrees of wobble at a soldier's
+      // 1.44 Hz cadence.
       const headPitch = -forwardLean * actor.motionBlend * 0.35 + pose.stagger * 0.18
       actor.headYaw = dampAngle(actor.headYaw, lookYaw, 7, delta)
       // Pitch and roll are deliberately *not* corrected the way the yaw is. Unlike the
@@ -21153,12 +21219,16 @@ export class GameEngine {
     }
 
     if (!rig) return
-    if (actor.role === 'archer' || (actor.generatedSpawnId === this.finale.identity.bossId &&
-      this.finale.identity.profile === 'huntsmaster')) {
+    const huntsmaster = actor.generatedSpawnId === this.finale.identity.bossId &&
+      this.finale.identity.profile === 'huntsmaster'
+    const archer = actor.role === 'archer' || huntsmaster
+    const draw = archer ? pose.anticipation + pose.attack : Math.max(pose.anticipation, pose.attack * .8)
+    if (archer) {
       // The bow is in the bow hand and the string hand pulls back past the jaw. The
       // weapon pivot is re-solved afterwards so the riser stays in the fist.
-      const draw = Math.max(pose.anticipation, pose.attack * 0.8)
-      characterPresenter(actor.mesh)?.setBowRelease(pose.attack > 0 || pose.recovery > 0)
+      const released = huntsmaster ? !!this.finale.action && this.finale.action.stage !== 'tell'
+        : actor.action?.phase === 'recovery'
+      characterPresenter(actor.mesh)?.setBowRelease(released)
       const bowArm = rig.mainHand > 0 ? rig.rightArm : rig.leftArm
       const bowElbow = rig.mainHand > 0 ? rig.rightElbow : rig.leftElbow
       const drawArm = rig.mainHand > 0 ? rig.leftArm : rig.rightArm
@@ -21186,10 +21256,12 @@ export class GameEngine {
     }
     const presenter = characterPresenter(actor.mesh)
     if (presenter) {
+      presenter.faceTravel(delta, false, actor.action !== null)
       presenter.syncAttachments()
-      presenter.poseSupport(Math.max(pose.anticipation, pose.attack * 0.8))
+      presenter.poseSupport(draw)
       presenter.secondaryMotion(delta, actor.stride, pose.attack, this.reducedMotion)
-      presenter.ground(delta, this.characterHeightSample, actor.alive, presenter.anatomy.bodyPivot.position.y, pose.stride)
+      presenter.ground(delta, this.characterHeightSample, actor.alive, presenter.anatomy.bodyPivot.position.y,
+        actor.gaitPhase, actor.visualSpeed, actor.motionBlend)
     }
   }
 
@@ -21203,14 +21275,6 @@ export class GameEngine {
     }
     pose.flinch = 0
     pose.stagger = 0
-    if (characterPresenter(this.player) && this.melee.phase !== 'idle') {
-      const spec = playerBeatSpec(this.melee.beat)
-      const windup = this.melee.phase === 'windup'
-      const progress = THREE.MathUtils.clamp(1 - this.melee.phaseRemaining / (windup ? spec.windup : spec.recovery), 0, 1)
-      pose.anticipation = windup ? progress * progress * (3 - 2 * progress) : 0
-      pose.attack = windup ? 0 : Math.exp(-progress * 6)
-      pose.recovery = windup ? 0 : Math.sin(progress * Math.PI)
-    }
     return pose
   }
 
@@ -21301,39 +21365,35 @@ export class GameEngine {
    * `animateCharacter` and never retained, so a single buffer is safe.
    */
   private sampleActorPose(actor: Actor): CharacterPose {
-    let attack = 0
-    let anticipation = 0
-    let recovery = 0
-    if (actor.action) {
+    const pose = this.scratchPose
+    pose.attack = pose.anticipation = pose.recovery = 0
+    if (actor.generatedSpawnId === this.finale.identity.bossId && this.finale.action) {
+      const action = this.finale.action
+      const progress = finaleProgress(this.finale)
+      if (action.stage === 'tell') sampleWindup(progress, pose)
+      else if (action.stage === 'contact') pose.attack = 1 - .4 * THREE.MathUtils.smoothstep(progress, 0, 1)
+      else {
+        pose.attack = .6 * (1 - THREE.MathUtils.smoothstep(progress, 0, 1))
+        pose.recovery = Math.sin(progress * Math.PI)
+      }
+    } else if (actor.action) {
       const progress = THREE.MathUtils.clamp(
         actor.action.elapsed / actor.action.duration,
         0,
         1,
       )
       if (actor.action.phase === 'windup') {
-        anticipation = 1 - (1 - progress) * (1 - progress)
+        sampleWindup(progress, pose)
       } else {
-        attack = 1 - progress
-        recovery = Math.sin(progress * Math.PI)
+        pose.attack = 1 - THREE.MathUtils.smoothstep(progress, 0, 1)
+        pose.recovery = Math.sin(progress * Math.PI)
       }
-    }
-    if (actor.generatedSpawnId === this.finale.identity.bossId && this.finale.action) {
-      const action = this.finale.action
-      const progress = finaleProgress(this.finale)
-      anticipation = action.stage === 'tell' ? 0.3 + progress * 0.7 : 0
-      attack = action.stage === 'contact' ? 1 - progress * 0.4 : 0
-      recovery = action.stage === 'recovery' ? 1 - progress : 0
-    }
-    if (!actor.action && actor.alive && this.caravanLootCartFor(actor)) {
+    } else if (actor.alive && this.caravanLootCartFor(actor)) {
       // W1-2 — loading is work: a steady heave at the cargo, readable from across the road.
-      attack = Math.max(0, Math.sin(this.elapsed * 6.5 + actor.phase)) *
+      pose.attack = Math.max(0, Math.sin(this.elapsed * 6.5 + actor.phase)) *
         (this.reducedMotion ? REDUCED_MOTION_COMBAT_SCALE : 1) * 0.7
     }
-    const pose = this.scratchPose
     pose.stride = actor.reaction === 'stagger' ? 0 : actor.stride
-    pose.attack = attack
-    pose.anticipation = anticipation
-    pose.recovery = recovery
     pose.flinch =
       actor.reaction === 'flinch'
         ? THREE.MathUtils.clamp(actor.reactionRemaining / FLINCH_TIME, 0, 1)

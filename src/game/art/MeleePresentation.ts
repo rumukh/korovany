@@ -19,6 +19,12 @@ function ease(start: number, end: number, value: number): number {
   return t * t * (3 - 2 * t)
 }
 
+/** The blade is already in flight before contact, not teleported there on the hit tick. */
+export function sampleWindup(progress: number, output: Pick<MeleePresentation, 'anticipation' | 'attack'>): void {
+  output.attack = ease(.65, 1, progress)
+  output.anticipation = ease(0, .65, progress) * (1 - output.attack)
+}
+
 /** Read the combat clock; a pose never advances a swing or owns a second timer. */
 export function sampleMeleePresentation(
   state: Readonly<PlayerMeleeState>,
@@ -38,9 +44,7 @@ export function sampleMeleePresentation(
   const duration = winding ? spec.windup : spec.recovery
   const progress = Math.max(0, Math.min(1, 1 - state.phaseRemaining / duration))
   if (winding) {
-    const release = ease(0.65, 1, progress)
-    output.anticipation = ease(0, 0.65, progress) * (1 - release)
-    output.attack = release
+    sampleWindup(progress, output)
   } else {
     output.attack = 1 - ease(0, 1, progress)
     output.recovery = Math.sin(progress * Math.PI)

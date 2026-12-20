@@ -9,6 +9,7 @@ import {
   resolveCharacterPlan,
 } from '../src/game/art/index.ts'
 import { weatherHunch } from '../src/game/world/AmbientLife.ts'
+import { FINALE_ATTACKS } from '../src/game/world/FinaleDirector.ts'
 import { createSquadCommandState } from '../src/game/world/SquadCommand.ts'
 import { resolveVisualPolicy } from '../src/game/visualPolicy.ts'
 
@@ -162,6 +163,51 @@ test('stopped NPC states clear stale speed and unwind their turn lean', () => {
     assert.ok((value.stride as number) < 0.6, `${state}: stride did not settle`)
     assert.ok((value.turnLean as number) < 0.5, `${state}: stale cornering lean stayed frozen`)
   }
+})
+
+test('NPC gait follows actual distance, with a sprint cadence even during fast squad catch-up and charges', () => {
+  for (const role of ['soldier', 'scout', 'boar', 'wolf']) {
+    for (const hz of [30, 60, 144]) {
+      const unit = actor({ role, gaitPhase: 0, stride: 0 })
+      const engine = actorEngine(unit)
+      const advance = (speed: number) => {
+        const from = Number(unit.gaitPhase)
+        for (let i = 0; i < hz; i++) invoke(engine, 'advanceActorGait', unit, speed / hz, 1 / hz)
+        return (Number(unit.gaitPhase) - from) / (2 * Math.PI)
+      }
+      const walk = advance(3.7)
+      assert.ok(walk > 1.2 && walk < 1.6, `${role} completes ${walk} full left/right cycles per second`)
+      const sprint = advance(15.5)
+      assert.ok(sprint > walk && sprint < 2.5, `${role} spins its feet during catch-up`)
+      assert.equal(advance(0), 0)
+    }
+  }
+})
+
+test('ordinary and finale attacks agree on the pose on both sides of each action boundary', () => {
+  const unit = actor({ action: { phase: 'windup', elapsed: .26, duration: .26 } })
+  const engine = Object.assign(actorEngine(unit), { scratchPose: {} })
+  const pose = () => {
+    const { attack, anticipation, recovery } = invoke<Record<string, number>>(engine, 'sampleActorPose', unit)
+    return new THREE.Vector3(attack, anticipation, recovery)
+  }
+  const windup = pose()
+  unit.action = { phase: 'recovery', elapsed: 0, duration: .24 }
+  assert.ok(windup.x > .99 && windup.distanceTo(pose()) < .001)
+  const action = { id: 'cleave', stage: 'tell', remaining: 0 }
+  Object.assign(unit, { action: null, generatedSpawnId: 'boss' })
+  Object.assign(engine, { finale: { identity: { bossId: 'boss' }, action } })
+  const tell = pose()
+  action.stage = 'contact'
+  action.remaining = FINALE_ATTACKS.cleave.contact
+  assert.ok(tell.x > .99 && tell.distanceTo(pose()) < .001)
+  action.remaining = 0
+  const impact = pose()
+  action.stage = 'recovery'
+  action.remaining = FINALE_ATTACKS.cleave.recovery
+  assert.ok(impact.distanceTo(pose()) < .001)
+  action.remaining = 0
+  assert.ok(pose().length() < .001)
 })
 
 test('a steered NPC faces its actual travel instead of sliding sideways', () => {

@@ -325,11 +325,28 @@ test('grounding follows signed slopes without moving simulation roots or restori
   assert.deepEqual(p.root.quaternion.toArray(), rotation.toArray())
   assert.ok(Math.abs(p.anatomy.bodyPivot.position.y) <= 0.16)
   p.setAppearance({ leftLeg: 'missing' })
-  p.ground(1 / 30, sample, true, 0, 0.2)
+  p.ground(1 / 30, sample, true, 0, 0.2, 0, 1)
   assert.equal(p.rig.leftLeg!.visible, false)
   p.ground(1 / 60, sample, false, 0, 0)
   assert.equal(p.anatomy.bodyPivot.position.y, 0, 'airborne pose has no terrain pelvis offset')
   assert.throws(() => p.ground(1 / 60, () => NaN, true, 0, 0), /terrain sample/)
+  p.dispose(); art.dispose(); cache.dispose()
+})
+
+test('mid-stance holds a boot in world space while its opposite clears the ground', () => {
+  const art = library(), cache = new GeometryCache()
+  const p = createCharacterPresenter(illustratedCharacterPlan(resolveCharacterPlan('guard', 'soldier', 0)), art, cache, false, 'high')
+  const flat = () => 0
+  for (let i = 0; i < 60; i++) p.ground(1 / 60, flat, true, 0, -.45, 3.7, 1)
+  const contact = p.feet[0].getWorldPosition(new THREE.Vector3())
+  for (let frame = 1; frame <= 6; frame++) {
+    p.root.position.z += 3.7 / 60
+    p.ground(1 / 60, flat, true, 0, -.45 + frame * .15, 3.7, 1)
+    const planted = p.feet[0].getWorldPosition(new THREE.Vector3())
+    const swinging = p.feet[1].getWorldPosition(new THREE.Vector3())
+    assert.ok(planted.distanceTo(contact) < .015, 'the actor should travel over its planted boot')
+    assert.ok(swinging.y - planted.y > .1)
+  }
   p.dispose(); art.dispose(); cache.dispose()
 })
 
@@ -649,9 +666,9 @@ test('compact wrapped grips retain the full haft and player geometry remains ful
     full.dispose(); compact.dispose()
   }
   const art = library(), cache = new GeometryCache()
-  for (const [quality, bodyTriangles] of [['balanced', 2712], ['low', 1768]] as const) {
+  for (const [quality, bodyTriangles] of [['balanced', 2736], ['low', 1800]] as const) {
     const p = createCharacterPresenter(illustratedCharacterPlan(resolveCharacterPlan('guard', 'player', 0, true)), art, cache, true, quality)
-    assert.equal(p.body.geometry.index!.count / 3, bodyTriangles, 'player retains its pre-optimization geometry')
+    assert.equal(p.body.geometry.index!.count / 3, bodyTriangles, 'fitted hair and full player limbs survive crowd optimization')
     const weapon = p.sources[1].geometry
     assert.equal((weapon.index?.count ?? weapon.getAttribute('position').count) / 3, 284, 'player grip wraps remain')
     p.dispose()

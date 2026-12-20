@@ -137,11 +137,11 @@ export function isBeastRole(role: ActorRole): role is BeastRole {
  * run.
  */
 export function actorGaitCadence(role: ActorRole): number {
-  if (isBeastRole(role)) return role === 'wolf' ? 9.6 : role === 'boar' ? 8.8 : 5.2
-  if (role === 'scout') return 8.4
-  if (role === 'brute' || role === 'champion') return 5.8
-  if (role === 'archer') return 7.2
-  return 6.8
+  if (isBeastRole(role)) return role === 'wolf' ? 2.23 : role === 'boar' ? 2.45 : role === 'bear' ? 1.95 : 2.1
+  if (role === 'scout') return 2.38
+  if (role === 'brute' || role === 'champion') return 2.1
+  if (role === 'archer') return 2.55
+  return 2.45
 }
 
 /**

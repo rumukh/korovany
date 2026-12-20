@@ -610,6 +610,76 @@ test('walking gait follows actual travel rather than global time or a blocked mo
   assert.ok(phases.every((phase) => Math.abs(phase - phases[0]) < 1e-9), 'gait must not depend on frame rate')
 })
 
+test('visible reversals, stopping and jumping blend without delaying actual player movement', () => {
+  const art = new StylizedArtLibrary({ enhanced: true, ink: {
+    player: 0x222222, enemy: 0x222222, interactable: 0, landmark: 0,
+  } })
+  const cache = new GeometryCache()
+  for (const hz of [30, 60, 144]) {
+    const { engine } = fixture('guard')
+    const p = createCharacterPresenter(illustratedCharacterPlan(resolveCharacterPlan('guard', 'player', 0, true)),
+      art, cache, true, 'high')
+    engine.player = p.root
+    engine.player.rotation.y = Math.PI
+    Object.assign(engine, {
+      characterHeightSample: () => 0,
+      animateCharacter: Reflect.get(GameEngine.prototype, 'animateCharacter'),
+      updateShieldPose: Reflect.get(GameEngine.prototype, 'updateShieldPose'),
+    })
+    const tick = () => {
+      engine.elapsed += 1 / hz
+      engine.updatePlayer(1 / hz)
+      p.root.updateMatrixWorld(true)
+    }
+    const heading = () => p.anatomy.bodyPivot.getWorldQuaternion(new THREE.Quaternion())
+    try {
+      tick()
+      engine.setInput('KeyW', true)
+      tick()
+      assert.ok(Math.abs(p.root.position.z + 8.2 / hz) < 1e-9, 'no input latency')
+      assert.ok(Math.abs(engine.playerPose.stride) < .07, 'do not jump straight to full gait amplitude')
+      for (let i = 1; i < hz / 2; i++) tick()
+      engine.setInput('KeyW', false)
+      engine.setInput('KeyS', true)
+      const start = heading()
+      let previous = start
+      for (let i = 0; i < hz / 2; i++) {
+        const z = p.root.position.z
+        tick()
+        assert.ok(Math.abs(p.root.position.z - z - 8.2 / hz) < 1e-9)
+        assert.equal(p.root.rotation.y, 0, 'the authoritative heading already reversed')
+        const visible = heading()
+        assert.ok(visible.angleTo(previous) <= 19 / hz, `${hz} Hz: instant visual facing change`)
+        if (i === 0) assert.ok(visible.angleTo(start) > 0, 'the turn starts on the first input tick')
+        if ((i + 1) / hz >= .24) assert.ok(visible.angleTo(p.root.quaternion) < 1e-6, 'the turn must finish')
+        previous = visible
+      }
+      const z = p.root.position.z, stride = Math.abs(engine.playerPose.stride)
+      engine.setInput('KeyS', false)
+      tick()
+      assert.equal(p.root.position.z, z)
+      assert.ok(Math.abs(engine.playerPose.stride) > stride * .6 && Math.abs(engine.playerPose.stride) < stride)
+      for (let i = 0; i < hz; i++) tick()
+      assert.equal(Math.abs(engine.playerPose.stride), 0)
+      const rest = p.feet.map((foot) => foot.getWorldPosition(new THREE.Vector3()))
+      for (let i = 0; i < hz; i++) tick()
+      for (const [i, foot] of p.feet.entries()) {
+        assert.ok(foot.getWorldPosition(new THREE.Vector3()).distanceTo(rest[i]) < 1e-6, 'standing feet must not creep')
+      }
+      engine.setInput('KeyW', true)
+      for (let i = 0; i < hz / 2; i++) tick()
+      const beforeJump = [p.rig.leftKnee!, p.rig.rightKnee!].map((knee) => knee.quaternion.clone())
+      engine.setInput('Space', true)
+      tick()
+      assert.ok(!engine.onGround && p.root.position.y > 0)
+      for (const [i, knee] of [p.rig.leftKnee!, p.rig.rightKnee!].entries()) {
+        assert.ok(knee.quaternion.angleTo(beforeJump[i]) < 24 / hz, 'the airborne pose must not snap the knee straight')
+      }
+    } finally { p.dispose() }
+  }
+  cache.dispose(); art.dispose()
+})
+
 test('pitched arrows hit terrain before targets behind it but still reach unobstructed targets', () => {
   const { engine, attacker } = fixture()
   engine.fireArrow()

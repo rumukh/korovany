@@ -38,9 +38,12 @@ selectors. Previously stored original/low/balanced choices are ignored.
 The opening view now includes the horizon. Light moves across the party and the
 landscape under painted clouds, and the mountains give way to the northern lights
 at night. Wheel tracks, cobblestones, ripples, snow on branches and roofs, and
-windblown wildflowers follow the generated world. Each hero wears a distinct
-embroidered cape. The art is generated locally or drawn as inline vectors, with
-no asset downloads, including in the standalone build.
+windblown wildflowers follow the generated world. The three heroes have distinct
+faces, fitted armour and embroidered capes that flex as they turn. Wolves trot,
+bears shift their weight, deer graze and birds fold their wings when perched.
+Steps follow actual travel and the slope under each foot. The art is generated
+locally or drawn as inline vectors, with no asset downloads, including in the
+standalone build.
 
 **Боевой интерфейс** offers a live Full/Compact HUD preference. Bloom, ink,
 foliage, weather and camera effects remain independently configurable, including

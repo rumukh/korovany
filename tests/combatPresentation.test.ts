@@ -4,6 +4,7 @@ import { extname } from 'node:path'
 import test from 'node:test'
 import * as THREE from 'three'
 import { buildCharacterSkeleton, resolveCharacterPlan } from '../src/game/art/CharacterKit.ts'
+import { createCharacterPresenter, GeometryCache, illustratedCharacterPlan, StylizedArtLibrary } from '../src/game/art/index.ts'
 import { createMeleePresentation, sampleMeleePresentation } from '../src/game/art/MeleePresentation.ts'
 import {
   advancePlayerMelee,
@@ -146,6 +147,32 @@ test('live player rig shows alternating swings and a stronger finisher with the 
   assert.ok(twists[2] > twists[0])
   assert.ok(Math.abs(rolls[0] - rolls[1]) > 0.5)
   assert.ok(trail.scale.x > 1)
+})
+
+test('the enhanced weapon and elbow pass through contact without swapping to a different pose clock', () => {
+  const { engine, state, pose } = fixture()
+  const art = new StylizedArtLibrary({ enhanced: true, ink: { player: 0, enemy: 0, interactable: 0, landmark: 0 } })
+  const cache = new GeometryCache()
+  const p = createCharacterPresenter(illustratedCharacterPlan(resolveCharacterPlan('guard', 'player', 0, true)),
+    art, cache, true, 'high')
+  engine.player = p.root
+  const sample = () => {
+    invoke(engine, 'samplePlayerPose', 0)
+    invoke(engine, 'animateCharacter', p.root, pose)
+    p.root.updateMatrixWorld(true)
+    return [p.rig.rightElbow!, p.rig.weapon!].map((joint) => joint.getWorldQuaternion(new THREE.Quaternion()))
+  }
+  try {
+    for (const beat of [1, 2, 3]) {
+      Object.assign(state, { beat, phase: 'windup', phaseRemaining: .00001 })
+      const before = sample()
+      Object.assign(state, { phase: 'recovery', phaseRemaining: playerBeatSpec(beat).recovery })
+      const contact = sample()
+      for (const [i, rotation] of before.entries()) {
+        assert.ok(rotation.angleTo(contact[i]) < .001, `beat ${beat} snapped at contact`)
+      }
+    }
+  } finally { p.dispose(); cache.dispose(); art.dispose() }
 })
 
 test('cancelled swings clear pose and trail immediately; a restored finisher retains its exact phase', () => {

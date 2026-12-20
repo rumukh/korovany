@@ -2,8 +2,8 @@
 
 **The user approved the stylized character art direction on 2026-09-11 after
 the three-faction portrait review. This is not a completed performance tier.**
-Legacy remains unchanged and the existing staged
-save-to-menu/continue preference lifecycle applies.
+The original factory remains available for diagnostics. Shared pose timing is
+independent of the choice of geometry.
 
 The user requested believable adult anatomy, visible elf faces inside separate
 hoods, and visible villain faces beneath fitted helmet/bone/horn gear. The guard
@@ -16,8 +16,15 @@ procedural production builders, not imported models or a separate showcase.
 plan. Enhanced mode applies `illustratedCharacterPlan` and builds a
 `CharacterPresenter` from `art/index.ts`; legacy uses the original factory.
 The enhanced body uses independently authored cranial, orbital, jaw, nose, ear,
-neck and open-cover geometry. Physical colors are defined by the bounded
-`CHARACTER_PHYSICAL_PALETTE`, not the UI warning color.
+neck and open-cover geometry. Colors come from the faction and surface palettes,
+not the UI warning color.
+
+At High, `FigureForms` builds indexed sections and painted surfaces for
+`Portrait`, `FieldDress` and `AnimalKit`. Faces have shaped eyelids, brows,
+hairlines and a graded complexion. Hero headgear, beards and jewelry are
+part of the head skin. The coat hem blends with the thighs; its primary owner
+is still the torso for injury masking. Both sides of each hero cape and its
+embroidery share the same shoulder and two moving hem joints.
 
 The named waist, neck, head, arm/elbow and leg/knee hierarchy remains the pose
 authority. Bone children carry the render surfaces. Compatible surfaces combine
@@ -140,29 +147,48 @@ and shield state. Non-held shot notifications intentionally do nothing so the
 unchanged legacy baseline is not modified. No GameEngine hookup is supplied by
 this art module.
 
-Player windup/contact/recovery presentation reads the existing melee state.
-It does not advance that state, spend stamina, create contacts or change
-finisher commitment. NPC/finale action and gaze code remains authoritative.
+## Motion and ground contact
+
+Player, NPC and finale swings blend anticipation into the strike before the
+existing contact boundary. The pose does not advance the action, spend stamina,
+create contacts or change finisher commitment. Archers release the string
+on the action transition, not when the strike blend first becomes positive.
+
+`TurnFollow` applies a short-arc correction to a visual child, not to movement
+or the camera. Held guard and aim track their authoritative facing immediately.
+`MotionBlend` eases into and out of steps without restarting their phase.
+Ordinary movement, fleeing, charges and finales use the same distance clock.
+The fastest catch-up runs are capped at 15 radians of phase per second; a
+blocked movement request advances no phase.
+
+`FootStep` distinguishes support and swing even when the stride has the same
+value on both halves of a cycle. A planted foot resists sliding in world space
+and releases on a turn or long displacement. The two-bone solve starts at the
+hip each tick, not at the previous solved knee angle. Airborne poses blend
+toward tucked legs without sampling a distant floor.
 Grounding affects visual body/joint/foot transforms only, uses the existing
 height authority and has bounded offsets. Collider roots, vertical velocity,
 navigation, actor capacity and saved gameplay fields are not its outputs.
 
 `CreaturePresenter` batches the actual beast/fauna construction paths while
-retaining their named transforms. Beasts and deer have articulated leg segments
-and separate paws/cloven hooves; birds have independently hinged wings and
-articulated perching feet that tuck during flight. `TerrainFootFrame` aligns
-human and animal soles through complete affine parent transforms rather than
-subtracting only knee/hip X angles. Troll hands are excluded from ground
-planting. The four existing beast profiles and
-wildlife simulation remain unchanged.
+retaining their named transforms and painted coats, muzzle markings and eyes.
+Shoulders and haunches blend into the flank. Forelegs and hind legs bend in
+opposite directions; hoof timing distinguishes a walk, diagonal trot and bound.
+Deer can graze with still feet. Birds keep a continuous wingbeat through
+takeoff, then fold their wings and extend their feet on landing.
+`TerrainFootFrame` aligns human and animal soles through complete affine parent
+transforms rather than subtracting only knee/hip X angles. Troll hands are
+excluded from ground planting. The four existing beast profiles and wildlife
+simulation remain unchanged.
 
 `WagonPresenter` is used by the default patrol, rich moving event and located
 ambush. Cargo remains an ordinary separately addressable mesh with its existing
 caller-owned robbery material. Two articulated draft oxen keep their own bodies;
 the compatible wagon frame/wheel/harness surfaces use a separate batch. Wheel
-rotation reads actual travel and each wheel's radius. Visual front-axle steering,
-bounded frame slope, trace endpoints and cargo settling do not steer or move the
-route/collider root.
+rotation reads actual travel and each wheel's radius. Wheels stop with the
+cart while the oxen settle. The traces and yoke follow the posed shoulders.
+Visual front-axle steering, turning, bounded frame slope and cargo settling
+do not steer or move the route/collider root.
 
 ## LOD and resource ownership
 
@@ -189,9 +215,9 @@ Animal topology refinement and the full dynamic-art fleet performance gate remai
 work in progress. A one-body draw does not itself establish a tier pass, and the
 whole-frame draw budget is not a character-only allowance.
 
-Balanced and Low NPC bodies use compact limb and boot topology; players and High
-retain their previous geometry. Skull/jaw/nose/ear/neck anatomy, hair, physical
-palette and weather-response values are unchanged at the corresponding detail level.
+Balanced and Low NPC bodies use compact limb and boot topology. High uses fitted
+sleeves, pauldrons, breeches, greaves and shaped boots. Skull, jaw, nose, ear,
+neck and hair remain consistent at the corresponding crowd detail level.
 Near hands retain the curled handle opening with one finger band instead of
 separate subpixel finger extrusions; Mid also omits tiny palm/arm/shoulder chamfers.
 Joint bulges and limb endpoints remain, with fewer intermediate rings and a
@@ -215,9 +241,9 @@ description, determine whether a crowded run fits its allocation.
 Low NPC headgear also has coarse tessellation: nasal/crested dome and brow-band
 rings, cheek-plate bevels, kettle brims, caps and open hood arcs. This does not
 change skulls, jaw/nose/eye geometry, the fitted gear vocabulary, eye openings or
-the presence of crests/horns. Players, Balanced and High keep their original
-headgear buffers. Low headgear has its own body-template cache identity even
-when Low Near and Balanced Mid otherwise resolve to the same body detail.
+the presence of crests/horns. Players, Balanced and High retain full headgear
+at the corresponding detail. Low headgear has its own body-template cache
+identity even when Low Near and Balanced Mid resolve to the same body detail.
 Low NPC eye and mouth marks keep their original forward polygons and planes,
 indexing out the subpixel rear/side walls of their solid boxes/extrusions.
 Their source backing attributes are retained and billed, not reported as freed

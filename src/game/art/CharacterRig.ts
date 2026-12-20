@@ -22,6 +22,9 @@ import type { VisualAllocationReceipt } from '../diagnostics/VisualBudgetAccount
 import type { VisualQualityPolicy } from '../visualPolicy.ts'
 import type { VisualQuality } from '../visualSettings.ts'
 import { BOW_AIM_DRAW, BowAimPose } from './BowAimPose.ts'
+import { FootStep, MotionBlend, TurnFollow } from './Locomotion.ts'
+import { bootLeather, breeches, cuirass, fieldBoot, fieldCoat, greave, hasPauldron, mantle, pauldron, sleeve, swordBelt, vambrace } from './FieldDress.ts'
+import { complexion, eyeLight, heroFeatures, heroHair, heroHelm } from './Portrait.ts'
 
 export type CharacterLimb = 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg'
 export type CharacterLimbAppearance = 'healthy' | 'wounded' | 'missing' | 'prosthetic'
@@ -175,7 +178,7 @@ export class TerrainFootFrame {
   private readonly frame = new THREE.Matrix4()
   private readonly inverse = new THREE.Matrix4()
 
-  apply(foot: THREE.Object3D, facing: THREE.Object3D, sampleHeight: (x: number, z: number) => number): void {
+  apply(foot: THREE.Object3D, facing: THREE.Object3D, sampleHeight: (x: number, z: number) => number, toePitch = 0): void {
     const parent = foot.parent
     if (!parent) throw new Error('A terrain foot needs its articulated parent')
     parent.updateWorldMatrix(true, false)
@@ -194,6 +197,10 @@ export class TerrainFootFrame {
     }
     this.forward.normalize()
     this.right.crossVectors(this.normal, this.forward).normalize()
+    if (toePitch !== 0) {
+      this.normal.applyAxisAngle(this.right, toePitch)
+      this.forward.crossVectors(this.right, this.normal)
+    }
     const e = parent.matrixWorld.elements
     this.right.multiplyScalar(Math.hypot(e[0], e[1], e[2]))
     this.forward.multiplyScalar(Math.hypot(e[8], e[9], e[10]))
@@ -272,11 +279,20 @@ export class CharacterPresenter {
   private readonly armLocal = new THREE.Vector3()
   private readonly elbowPole = new THREE.Vector3()
   private readonly orientation = new THREE.Quaternion()
-  private readonly groundPoint = new THREE.Vector3()
+  private readonly steps = [new FootStep(), new FootStep()]
   private readonly footFrame = new TerrainFootFrame()
+  private readonly turn = new TurnFollow()
+  private readonly drive = new MotionBlend()
+  private readonly airborne = new MotionBlend()
+  private readonly airPlane = () => this.root.position.y
+  private run = 0
+  private lateral = 0
+  private longitudinal = 1
   private pelvisOffset = 0
   private clothPitch = 0
   private clothRoll = 0
+  private readonly capeEnds?: readonly [THREE.Bone, THREE.Bone]
+  private flutter = 0
   private disposed = false
 
   constructor(plan: CharacterPlan, art: StylizedArtLibrary, cache: GeometryCache, player: boolean, quality: VisualQuality) {
@@ -318,27 +334,37 @@ export class CharacterPresenter {
       parent.add(node)
       return node
     }
+    const tailored = quality === 'high'
+    const portrait = tailored && plan.kit === 'hero'
     const torso = bone('torso', a.torsoPivot, 0, a.torsoY)
-    part(torso, (level) => buildIllustratedTorso(plan, level), cloth, 'cloth')
-    part(torso, (level) => buildIllustratedChestArmor(plan, level),
+    part(torso, (level) => tailored ? fieldCoat(plan, level, cloth) : buildIllustratedTorso(plan, level), cloth, 'cloth')
+    part(torso, (level) => tailored && plan.armour !== 'none'
+      ? cuirass(plan, level, cloth) : buildIllustratedChestArmor(plan, level),
       chestSurface === 'metal' ? metal : plan.faction === 'villain' && plan.armour !== 'none' ? leather : cloth,
       chestSurface)
-    if (plan.trim !== 'none') {
+    if (tailored && plan.trim !== 'none' && plan.trim !== 'pack' && plan.trim !== 'rope') {
+      part(torso, (level) => swordBelt(plan, level), leather, 'leather')
+    } else if (plan.trim !== 'none') {
       part(torso, (level) => transformed(buildIllustratedTrim(plan.trim, level), { scale: { x: 0.88, y: 0.9, z: 0.92 } }), leather, 'leather')
     }
     const head = bone('head', a.headPivot, 0, a.headY)
     head.scale.setScalar(p.headScale)
-    part(head, (level) => buildIllustratedHead(plan.faction, level), skin, 'skin')
-    part(head, (level) => buildIllustratedFace(level, this.lowDetail), 0x3c302c, 'dark')
-    part(head, (level) => buildIllustratedEyes(false, level, this.lowDetail), 0xc4b8a1, 'skin')
-    part(head, (level) => buildIllustratedEyes(true, level, this.lowDetail), 0x39352b, 'dark')
+    part(head, (level) => complexion(buildIllustratedHead(plan.faction, level), plan, skin), skin, 'skin')
+    if (portrait) part(head, () => heroFeatures(plan, skin), skin, 'skin')
+    else {
+      part(head, (level) => buildIllustratedFace(level, this.lowDetail), 0x382829, 'dark')
+      part(head, (level) => buildIllustratedEyes(false, level, this.lowDetail), 0xede2c9, 'skin')
+      part(head, (level) => buildIllustratedEyes(true, level, this.lowDetail), 0x302527, 'dark')
+      if (!player && !this.lowDetail) part(head, eyeLight, 0xfff6ca, 'skin')
+    }
     if (plan.hair !== 'none') {
-      part(head, () => buildIllustratedHair(plan.hair), CHARACTER_PHYSICAL_PALETTE.hair[plan.hairTone % 4], 'hair')
+      part(head, () => portrait ? heroHair(plan) : buildIllustratedHair(plan.hair, plan.headgear),
+        CHARACTER_PHYSICAL_PALETTE.hair[plan.hairTone % 4], 'hair')
     }
     if (plan.headgear !== 'none') {
       const soft = ['hood', 'ragHood', 'cap'].includes(plan.headgear)
       const mask = plan.headgear === 'boneMask'
-      part(head, (level) => buildIllustratedHeadgear(plan.headgear, level, this.lowDetail),
+      part(head, (level) => portrait ? heroHelm(plan) : buildIllustratedHeadgear(plan.headgear, level, this.lowDetail),
         soft ? cloth : mask ? CHARACTER_PHYSICAL_PALETTE.bone : plan.headgear === 'strap' ? leather : metal,
         soft ? 'cloth' : mask ? 'bone' : plan.headgear === 'strap' ? 'leather' : 'metal')
       if (plan.headgear === 'hornedHelm') part(head, buildIllustratedHorns, CHARACTER_PHYSICAL_PALETTE.bone, 'bone')
@@ -353,36 +379,41 @@ export class CharacterPresenter {
       const limb: CharacterLimb = side < 0 ? 'leftArm' : 'rightArm'
       const arm = joint(limb, a.torsoPivot, side * p.shoulderX, a.shoulderY)
       const upper = bone(`${limb}-upper`, arm, 0, 0, 0, limb)
-      part(upper, (level) => level === 'mid' || level === 'far' ? buildIllustratedArm(p.upperArm, false, compact)
+      part(upper, (level) => tailored ? sleeve(plan, side, cloth, level)
+        : level === 'mid' || level === 'far' ? buildIllustratedArm(p.upperArm, false, compact)
         : compact ? buildIllustratedCompactLimb(p.upperArm, 'upperArm', false)
         : buildUpperArm(plan.faction, 'none', p.upperArm), cloth, 'cloth', limb)
-      if (plan.armour !== 'none' && plan.kit !== 'light' && plan.kit !== 'ranged') {
-        part(upper, (level) => buildIllustratedShoulder(plan, side, compact && (level === 'mid' || level === 'far')),
+      if (hasPauldron(plan)) {
+        part(upper, (level) => tailored ? pauldron(plan, side, level)
+          : buildIllustratedShoulder(plan, side, compact && (level === 'mid' || level === 'far')),
           plan.faction === 'elf' ? cloth : metal,
           plan.faction === 'elf' ? 'leather' : 'metal', limb)
       }
       const elbow = joint(side < 0 ? 'leftElbow' : 'rightElbow', arm, 0, -p.upperArm)
       const forearm = bone(`${limb}-forearm`, elbow, 0, 0, 0, limb)
-      part(forearm, (level) => level === 'mid' || level === 'far' ? buildIllustratedArm(p.forearm, true, compact)
+      part(forearm, (level) => tailored ? vambrace(plan, level, skin)
+        : level === 'mid' || level === 'far' ? buildIllustratedArm(p.forearm, true, compact)
         : compact ? buildIllustratedCompactLimb(p.forearm, 'forearm', false)
         : buildForearm(plan.faction, 'none', false, p.forearm),
         plan.armour === 'none' ? skin : leather, plan.armour === 'none' ? 'skin' : 'leather', limb)
       const hand = bone(side < 0 ? 'leftHand' : 'rightHand', elbow, 0, -p.forearm, 0, limb)
-      part(hand, (level) => buildIllustratedHand(side, level, compact), plan.gloved ? leather : skin, plan.gloved ? 'leather' : 'skin', limb)
+      part(hand, (level) => buildIllustratedHand(side, level, !player), plan.gloved ? leather : skin, plan.gloved ? 'leather' : 'skin', limb)
       arms.push(arm); elbows.push(elbow); hands.push(hand)
     }
     for (const side of [-1, 1]) {
       const limb: CharacterLimb = side < 0 ? 'leftLeg' : 'rightLeg'
       const leg = joint(limb, a.pelvisPivot, side * p.hipX, p.hipY)
       const thigh = bone(`${limb}-thigh`, leg, 0, 0, 0, limb)
-      part(thigh, (level) => compact ? buildIllustratedCompactLimb(p.thigh, 'thigh', level === 'mid' || level === 'far')
+      part(thigh, (level) => tailored ? breeches(p.thigh, level)
+        : compact ? buildIllustratedCompactLimb(p.thigh, 'thigh', level === 'mid' || level === 'far')
         : buildThigh(plan.faction, 'none', p.thigh), dark, 'cloth', limb)
       const knee = joint(side < 0 ? 'leftKnee' : 'rightKnee', leg, 0, -p.thigh)
       const shin = bone(`${limb}-shin`, knee, 0, 0, 0, limb)
-      part(shin, (level) => compact ? buildIllustratedCompactLimb(p.shin, 'shin', level === 'mid' || level === 'far')
+      part(shin, (level) => tailored ? greave(plan, level)
+        : compact ? buildIllustratedCompactLimb(p.shin, 'shin', level === 'mid' || level === 'far')
         : buildIllustratedShin(p.shin), leather, 'leather', limb)
       const foot = bone(`${limb}-sole`, knee, 0, -p.shin, 0, limb)
-      part(foot, () => buildIllustratedBoot(compact), leather, 'leather', limb)
+      part(foot, () => tailored ? fieldBoot(portrait) : bootLeather(buildIllustratedBoot(!player)), leather, 'leather', limb)
       legs.push(leg); knees.push(knee); feet.push(foot)
     }
     this.hands = [hands[0], hands[1]]
@@ -390,11 +421,12 @@ export class CharacterPresenter {
     let cloak: THREE.Bone | null = null
     if (plan.cloak !== 'none') {
       cloak = bone('cloak-pivot', a.torsoPivot, 0, a.shoulderY + 0.015)
-      part(cloak, () => transformed(buildCloak(plan.faction, plan.cloak),
-        { scale: { x: 0.87, y: 0.96, z: 0.86 } }), cloth, 'cloth')
-      if (player && quality === 'high') {
-        part(cloak, () => buildHeroCape(plan.faction), cloth, 'cloth')
-      }
+      if (portrait) this.capeEnds = [
+        bone('cape-left-hem', cloak, -.23, -.47, -.366),
+        bone('cape-right-hem', cloak, .23, -.47, -.366),
+      ]
+      part(cloak, () => tailored ? portrait ? buildHeroCape(plan.faction) : mantle(plan, cloth)
+        : transformed(buildCloak(plan.faction, plan.cloak), { scale: { x: .87, y: .96, z: .86 } }), cloth, 'cloth')
     }
     const weapon = joint('weapon', a.torsoPivot, 0, 0)
     this.rig = {
@@ -742,7 +774,7 @@ export class CharacterPresenter {
 
   private bodyLease(level: CharacterVisualLevel): ArtGeometryLease {
     const detail = this.detailLevel(level)
-    const key = `${CHARACTER_ART_REVISION}:${JSON.stringify(this.plan)}:${detail}:${this.compact}:${this.lowDetail}`
+    const key = `${CHARACTER_ART_REVISION}:${JSON.stringify(this.plan)}:${detail}:${this.compact}:${this.quality}`
     const retained = this.recentBodies.get(key)
     if (retained) {
       const lease = cachedLease(this.cache, key, () => { throw new Error('Retained character geometry was lost') })
@@ -757,11 +789,11 @@ export class CharacterPresenter {
           const built = part.build(detail)
           // Compact within a rigid part before adding constant palette/skin channels.
           // This preserves index reuse instead of expanding every face during merging.
-          let geometry: THREE.BufferGeometry
-          try {
-            built.deleteAttribute('uv')
-            geometry = built.index ? built.clone() : mergeVertices(built, 1e-5)
-          } finally { built.dispose() }
+          built.deleteAttribute('uv')
+          let geometry = built
+          if (!built.index) {
+            try { geometry = mergeVertices(built, 1e-5) } finally { built.dispose() }
+          }
           geometries.push(geometry)
           paint(geometry, part.color, part.surface)
           const index = this.bones.indexOf(part.bone)
@@ -772,6 +804,28 @@ export class CharacterPresenter {
           const indices = new Uint16Array(count * 4)
           const weights = new Float32Array(count * 4)
           for (let i = 0; i < count; i++) { indices[i * 4] = index; weights[i * 4] = 1 }
+          const cape = part.bone === this.rig.cloak ? this.capeEnds : undefined
+          if (cape || (this.quality === 'high' && part.bone.name === 'torso')) {
+            // Both layers keep their original owner for injury partitioning.
+            // Stitching follows the same continuous field as the fabric.
+            const position = geometry.getAttribute('position')
+            const left = cape ? this.bones.indexOf(cape[0]) : this.bones.findIndex((b) => b.name === 'leftLeg-thigh')
+            const right = cape ? this.bones.indexOf(cape[1]) : this.bones.findIndex((b) => b.name === 'rightLeg-thigh')
+            const pin = cape ? this.plan.proportions.shoulderY - .23 : this.plan.proportions.hipY
+            const width = cape ? .48 : .145
+            for (let i = 0; i < count; i++) {
+              const below = pin - position.getY(i)
+              if (below <= 0) continue
+              const follow = cape ? THREE.MathUtils.smoothstep(below, 0, .92)
+                : .72 * THREE.MathUtils.smoothstep(below, 0, .29)
+              const side = THREE.MathUtils.smoothstep(position.getX(i), -width, width)
+              indices[i * 4 + 1] = left
+              indices[i * 4 + 2] = right
+              weights[i * 4] = 1 - follow
+              weights[i * 4 + 1] = follow * (1 - side)
+              weights[i * 4 + 2] = follow * side
+            }
+          }
           geometry.setAttribute('skinIndex', new THREE.BufferAttribute(indices, 4))
           geometry.setAttribute('skinWeight', new THREE.BufferAttribute(weights, 4))
         }
@@ -862,7 +916,7 @@ export class CharacterPresenter {
 
   projectGroundMarkers(sample: (x: number, z: number, normal: THREE.Vector3) => number | undefined): void {
     if (!this.contactShadow?.visible && !this.factionRing?.visible) return
-    const origin = this.root.getWorldPosition(this.groundPoint)
+    const origin = this.root.getWorldPosition(this.scratch)
     const normal = this.armTarget
     const y = sample(origin.x, origin.z, normal)
     if (y === undefined) {
@@ -1081,68 +1135,80 @@ export class CharacterPresenter {
     const cloak = this.rig.cloak
     if (!cloak) return
     const scale = reducedMotion ? 0.15 : 1
-    const pitch = (0.035 + Math.abs(stride) * 0.21 + attack * 0.08) * scale
+    const pitch = (0.035 + Math.abs(stride) * (this.capeEnds ? .13 : .21) + attack * 0.08) * scale
     const roll = stride * 0.065 * scale
     this.clothPitch = THREE.MathUtils.damp(this.clothPitch, pitch, 8, delta)
     this.clothRoll = THREE.MathUtils.damp(this.clothRoll, roll, 6, delta)
     cloak.rotation.set(this.clothPitch, 0, this.clothRoll, 'XYZ')
+    if (this.capeEnds) {
+      this.flutter += delta * (2.4 + this.clothPitch * 19)
+      const flutter = (.046 + this.clothPitch * .83) * scale
+      for (let i = 0; i < 2; i++) {
+        const wave = this.flutter + i * 1.83
+        this.capeEnds[i].rotation.set((.65 + Math.sin(wave)) * flutter,
+          Math.cos(wave) * flutter * .42, this.clothRoll * .8, 'XYZ')
+      }
+    }
+  }
+
+  playerStride(delta: number, phase: number, motion: number): number {
+    return Math.sin(phase) * .62 * this.drive.advance(motion, delta)
+  }
+
+  faceTravel(delta: number, locked: boolean, attacking: boolean, travelYaw?: number): void {
+    this.turn.follow(this.anatomy.bodyPivot, this.root.rotation.y, delta, attacking ? 32 : 18, locked)
+    // Shield and bow users can strafe or backpedal while the weapon faces the target.
+    const direction = locked && travelYaw !== undefined ? travelYaw - this.root.rotation.y : 0
+    this.lateral = THREE.MathUtils.damp(this.lateral, Math.sin(direction), 14, delta)
+    this.longitudinal = THREE.MathUtils.damp(this.longitudinal, Math.cos(direction), 14, delta)
   }
 
   ground(
     delta: number, sampleHeight: (x: number, z: number) => number,
-    grounded: boolean, baseBodyHeight: number, stride: number,
+    grounded: boolean, baseBodyHeight: number, phase: number, speed = 0, motion = this.drive.value,
   ): void {
     this.assertActive()
-    const body = this.anatomy.bodyPivot
+    const { bodyPivot: body, pelvisPivot: hips } = this.anatomy
+    const { thigh, shin } = this.plan.proportions
+    const length = thigh + shin
+    this.run = THREE.MathUtils.damp(this.run, THREE.MathUtils.smoothstep(speed, 4, 8), 14, delta)
     body.position.y = baseBodyHeight
-    if (!grounded || this.level === 'far') {
+    if ((!grounded && !this.player) || this.level === 'far') {
       this.pelvisOffset = 0
       for (const foot of this.feet) this.footFrame.reset(foot)
       return
     }
-    this.root.updateWorldMatrix(true, true)
-    let correction = 0, supports = 0
+    const air = this.airborne.advance(grounded ? 0 : 1, delta)
+    const surface = grounded ? sampleHeight : this.airPlane
+    hips.updateWorldMatrix(true, false)
+    let correction = Infinity
     for (let side = 0; side < 2; side++) {
       const name = side === 0 ? 'leftLeg' : 'rightLeg'
       if (this.appearance[name] === 'missing') continue
-      this.groundPoint.setFromMatrixPosition(this.feet[side].matrixWorld)
-      const ground = sampleHeight(this.groundPoint.x, this.groundPoint.z)
-      if (!Number.isFinite(ground)) throw new Error('Character terrain sample is non-finite')
-      correction += THREE.MathUtils.clamp(ground - this.groundPoint.y, -0.16, 0.16)
-      supports++
+      const step = this.steps[side]
+      step.sample(phase + side * Math.PI, motion, length * (.345 + .07 * this.run),
+        length * (.135 + .058 * this.run), this.run)
+      step.forward += (side === 0 ? .17 : -.21) * air
+      step.lift += (side === 0 ? .158 : .093) * air
+      const stance = (side === 0 ? -1 : 1) * this.rig.legSplay * length
+      correction = Math.min(correction, step.project(this.rig[name]!, length, surface,
+        stance, this.lateral, this.longitudinal))
     }
-    this.pelvisOffset = THREE.MathUtils.damp(this.pelvisOffset, supports ? correction / supports : 0, 14, delta)
+    // The longer reach constrains the hips; a swinging knee must not lift the planted boot.
+    const offset = correction === Infinity ? 0 : THREE.MathUtils.clamp(
+      correction / this.root.scale.y - .023 - motion * .032, -.18, .12) * (1 - air)
+    this.pelvisOffset = THREE.MathUtils.damp(this.pelvisOffset, offset, 22, delta)
     body.position.y += this.pelvisOffset
-    this.root.updateWorldMatrix(true, true)
+    hips.updateWorldMatrix(true, false)
+    this.inverse.copy(hips.matrixWorld).invert()
     for (let side = 0; side < 2; side++) {
       const name = side === 0 ? 'leftLeg' : 'rightLeg'
       if (this.appearance[name] === 'missing') continue
-      const leg = this.rig[name]!
       const knee = side === 0 ? this.rig.leftKnee! : this.rig.rightKnee!
-      const foot = this.feet[side]
-      this.groundPoint.setFromMatrixPosition(foot.matrixWorld)
-      const height = sampleHeight(this.groundPoint.x, this.groundPoint.z)
-      const swing = Math.max(0, side === 0 ? -stride : stride)
-      const targetY = height + 0.018 + swing * 0.12
-      this.groundPoint.y += THREE.MathUtils.clamp(targetY - this.groundPoint.y, -0.22, 0.22)
-      this.inverse.copy(this.anatomy.pelvisPivot.matrixWorld).invert()
-      this.armTarget.copy(this.groundPoint).applyMatrix4(this.inverse).sub(leg.position)
-      const length = this.armTarget.length()
-      const upper = this.plan.proportions.thigh
-      const lower = this.plan.proportions.shin
-      const scale = leg.scale.y
-      let lo = 0.02, hi = 2.2
-      for (let i = 0; i < 14; i++) {
-        const angle = (lo + hi) * 0.5
-        if (Math.hypot((upper + lower * Math.cos(angle)) * scale, lower * Math.sin(angle)) > length) lo = angle
-        else hi = angle
-      }
-      const bend = (lo + hi) * 0.5
-      this.armLocal.set(0, -(upper + lower * Math.cos(bend)) * scale, -lower * Math.sin(bend)).normalize()
-      this.armTarget.normalize()
-      leg.quaternion.setFromUnitVectors(this.armLocal, this.armTarget)
-      knee.rotation.set(bend, 0, 0, 'XYZ')
-      this.footFrame.apply(foot, this.root, sampleHeight)
+      const step = this.steps[side]
+      step.fit(this.rig[name]!, knee, thigh, shin, this.inverse)
+      const toePitch = step.lift * THREE.MathUtils.clamp(1.35 - step.forward * 3, -.65, 2.8)
+      this.footFrame.apply(this.feet[side], body, surface, toePitch)
     }
     // The pelvis adjustment carries the whole skeleton; equipment must see its final frame.
     this.syncAttachments()

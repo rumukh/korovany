@@ -169,7 +169,7 @@ test('approved canonical muzzle fits full pitch envelope after actual gait and t
         p.anatomy.torsoPivot.rotation.set(0, 0, 0)
         p.anatomy.torsoPivot.scale.y = 1 + breathing * 0.55
         p.secondaryMotion(1 / 60, stride, 0, false)
-        p.ground(1 / 60, height, true, 0, stride)
+        p.ground(1 / 60, height, true, 0, Math.asin(stride / .62), 0, stride === 0 ? 0 : 1)
       }
       for (const pitch of [-1.2, -0.6, 0, 0.6, 1.2]) for (const yaw of [-0.27, 0, 0.27]) {
         for (const closeFactor of [0, 0.5, 1]) {

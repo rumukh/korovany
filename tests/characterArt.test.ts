@@ -2810,13 +2810,13 @@ test('the head tracks its target through the chest, not past it', () => {
  *
  * `actorGaitCadence` returns **radians per metre travelled**, not per second:
  * `updateActors` does `gaitPhase += travelled * cadence`. A soldier moves at 3.7 m/s
- * and its cadence is 6.8 rad/m, so its chest oscillates at **25.16 rad/s — 4.00 Hz**,
- * not the 6.8 rad/s an earlier version of this test simulated. The stride is also
+ * and its cadence is 2.45 rad/m, so its chest oscillates at **9.065 rad/s — 1.44 Hz**,
+ * not 2.45 rad/s. The stride is also
  * damped at 15 on its way from `sin(gaitPhase)` to `actor.stride`, which this model
  * dropped.
  *
  * That is not a cosmetic error. The anti-degeneracy guard below was `converted > 2`,
- * chosen against the slow model. Under the real physics the rejected rule produces
+ * chosen against the slow model. Under the original 6.8 rad/m gait the rejected rule produced
  * **1.997°** — the guard had *negative margin* and was one rounding away from passing
  * vacuously. A reviewer found it by fixing the units and re-running my own assertion
  * until it fired. **A threshold sized against a mis-modelled input is the same defect
@@ -2831,14 +2831,10 @@ test('the head tracks its target through the chest, not past it', () => {
  *
  * | rule | pure-yaw chest | with the chest's real pitch and roll |
  * | --- | --- | --- |
- * | no correction | 2.199° | **2.996°** |
- * | scalar `lookYaw - chestYaw`, damped | 1.997° | **2.787°** |
- * | **damp after `solveHeadYaw`** — what this test rejects | — | **2.091°** |
+ * | no correction | 3.652° | **4.493°** |
+ * | scalar `lookYaw - chestYaw`, damped | 2.725° | **3.537°** |
+ * | **damp after `solveHeadYaw`** — what this test rejects | 2.725° | **2.838°** |
  * | `solveHeadYaw`, damped in body space | **0.000°** | **0.000°** |
- *
- * The 1.997 in the second row is the figure that mattered for the guard below: it is
- * what the rejected-in-general scalar rule produces under the *correct* gait physics,
- * against a guard that used to read `> 2`.
  *
  * The second column answers the other half of the same review: an earlier version of
  * this test held the chest's pitch and roll at zero, which is *exactly* the geometry
@@ -2861,13 +2857,14 @@ test('the head tracks its target through the chest, not past it', () => {
  * what made an older guard vacuous, so both factors are named rather than pre-multiplied
  * — and every walking role is swept rather than one sampled, because "the gait" is a
  * population and a soldier is a sample. `actorSpeedForRole` and `actorGaitCadence` both
- * live in `GameEngine`, which a Node test cannot import, so every pair here is pinned
- * against its source in `the engine wires the rig the way these tests measure it`.
+ * live in `types.ts` and every pair here is pinned against those functions in
+ * `the engine wires the rig the way these tests measure it`. At these speeds the
+ * 15 rad/s sprint ceiling never engages.
  *
  * **Six of nine roles, and the three missing ones are a decision rather than an
  * oversight.** `characterRoles()` returns nine; `minion` reproduces `soldier` exactly
- * (same speed, cadence and plan `lean`, so its wobble is 2.091 to the digit and it adds
- * a row without adding coverage); `captive` is genuinely distinct at 2.221, because the
+ * (same speed, cadence and plan `lean`, so its wobble is 2.838 to the digit and it adds
+ * a row without adding coverage); `captive` is genuinely distinct at 3.010, because the
  * guard faction gives it a `lean` of 0.180 against 0.000; and `commander` has speed 0,
  * so it does not walk, produces 0.039 of wobble and would *fail* the rejected-rule
  * discriminator below for the honest reason that a stationary actor has no gait to get
@@ -2875,12 +2872,12 @@ test('the head tracks its target through the chest, not past it', () => {
  * exclusion is real. `captive` is the one worth adding if this table is ever revisited.
  */
 const GAITS = [
-  { role: 'soldier', speed: 3.7, cadence: 6.8, chestYawCoefficient: 0.12 },
-  { role: 'scout', speed: 4.8, cadence: 8.4, chestYawCoefficient: 0.12 },
-  { role: 'archer', speed: 3.2, cadence: 7.2, chestYawCoefficient: 0.12 },
-  { role: 'brute', speed: 2.6, cadence: 5.8, chestYawCoefficient: 0.08 },
-  { role: 'champion', speed: 4.15, cadence: 5.8, chestYawCoefficient: 0.08 },
-  { role: 'peasant', speed: 3.1, cadence: 6.8, chestYawCoefficient: 0.12 },
+  { role: 'soldier', speed: 3.7, cadence: 2.45, chestYawCoefficient: 0.12 },
+  { role: 'scout', speed: 4.8, cadence: 2.38, chestYawCoefficient: 0.12 },
+  { role: 'archer', speed: 3.2, cadence: 2.55, chestYawCoefficient: 0.12 },
+  { role: 'brute', speed: 2.6, cadence: 2.1, chestYawCoefficient: 0.08 },
+  { role: 'champion', speed: 4.15, cadence: 2.1, chestYawCoefficient: 0.08 },
+  { role: 'peasant', speed: 3.1, cadence: 2.45, chestYawCoefficient: 0.12 },
 ] as const
 
 const HEAVY_ROLES: readonly string[] = ['brute', 'champion']
@@ -2895,12 +2892,12 @@ const HEAVY_ROLES: readonly string[] = ['brute', 'champion']
  * and nothing in the file could tell.
  */
 const REJECTED_WOBBLE: Record<(typeof GAITS)[number]['role'], number> = {
-  soldier: 2.091,
-  scout: 1.526,
-  archer: 2.207,
-  brute: 1.932,
-  champion: 1.446,
-  peasant: 2.391,
+  soldier: 2.838,
+  scout: 2.915,
+  archer: 2.794,
+  brute: 1.756,
+  champion: 1.897,
+  peasant: 2.831,
 }
 
 test('the head holds its target while the chest twists under it', () => {
@@ -3004,7 +3001,7 @@ test('the head holds its target while the chest twists under it', () => {
     // the rejected rule produces with the chest's *pitch and roll held at zero*,
     // which is precisely the pure-yaw geometry this test's own docblock spends two
     // paragraphs explaining that earlier versions were wrong to use. What this loop
-    // actually computes is 2.091, 1.446 and 2.207. The numbers were carried across
+    // actually computes is 2.838, 1.897 and 2.794. The numbers were carried across
     // from the probe that motivated the per-role sweep and never re-read off the
     // sweep itself — the same defect as the gaze table above, in the same file, on
     // the same day. Quoting a figure from the experiment that *prompted* an assertion
@@ -3043,7 +3040,7 @@ test('the head holds its target while the chest twists under it', () => {
  * restated and allowed to drift between the two.
  *
  * The box is not the product of the terms, and that matters: `pose.attack` and
- * `pose.anticipation` are read out of the same `actor.action` and exclude each other,
+ * `pose.anticipation` blend out of the same `actor.action` with a sum of at most one,
  * `pose.flinch` and `pose.stagger` are one `reaction` field, and the stagger branch
  * sets `actor.action = null` — so a staggering animal has no attack to add. The
  * previously recorded beast figures were taken at attack *plus* stagger, which is the
@@ -5166,11 +5163,12 @@ test('the engine wires the rig the way these tests measure it', () => {
   // every one was cheap to enumerate, and in every case the sample chosen was the one in
   // front of the author. That is the review-response mechanism one level down.
   //
-  // `>= 3` rather than `=== 3` so a legitimate fourth site is not a failure; the
-  // `every` is what carries the meaning.
+  // Ordinary, finale, fleeing and charging actors now share one distance clock.
+  const calls = source.match(/this\.advanceActorGait\([^\n]*/g) ?? []
+  assert.ok(calls.length >= 4 && calls.every((line) => line.trimEnd() === 'this.advanceActorGait(actor, travelled, delta)'))
   const advances = source.match(/gaitPhase \+= [^\n]*/g) ?? []
   assert.ok(
-    advances.length >= 3
+    advances.length === 1
       && advances.every((a) => /travelled \* actorGaitCadence\(actor\.role\)/.test(a)),
     `of the ${String(advances.length)} places the gait advances, `
     + `${String(advances.filter((a) => !/travelled \* actorGaitCadence\(actor\.role\)/.test(a)).length)} `
@@ -5229,17 +5227,17 @@ test('the engine wires the rig the way these tests measure it', () => {
   }
   // The beasts, which `GAITS` never covered and no assertion touched. `GAITS` documents
   // why it excludes `minion`, `captive` and `commander`; the quadrupeds were simply not
-  // thought of, and `actorGaitCadence`'s first line carries three constants driving four
+  // thought of, and `actorGaitCadence`'s first line carries four constants driving four
   // creatures' limb animation. A reviewer changed the wolf's 9.6 to 2.0 and the file
   // stayed 22/0.
   //
   // Low stakes — beasts never reach the biped pass this file measures — but they are
-  // three unpinned numbers inside a function whose entire purpose is now to be pinned,
+  // unpinned numbers inside a function whose entire purpose is now to be pinned,
   // and *"the population is the ones I was thinking about"* is the defect this pass
   // named. Enumerated from `BEAST_KINDS` rather than listed, so a fifth creature is a
   // failure here rather than a silent omission.
   for (const [kind, cadence] of [
-    ['wolf', 9.6], ['boar', 8.8], ['bear', 5.2], ['troll', 5.2],
+    ['wolf', 2.23], ['boar', 2.45], ['bear', 1.95], ['troll', 2.1],
   ] as const) {
     assert.equal(
       actorGaitCadence(kind),
@@ -5269,9 +5267,9 @@ test('the engine wires the rig the way these tests measure it', () => {
   const ROLE_GAITS: Record<
     (ReturnType<typeof characterRoles>)[number], readonly [number, number]
   > = {
-    soldier: [3.7, 6.8], minion: [3.7, 6.8], scout: [4.8, 8.4],
-    archer: [3.2, 7.2], brute: [2.6, 5.8], commander: [0, 6.8],
-    champion: [4.15, 5.8], peasant: [3.1, 6.8], captive: [3.7, 6.8],
+    soldier: [3.7, 2.45], minion: [3.7, 2.45], scout: [4.8, 2.38],
+    archer: [3.2, 2.55], brute: [2.6, 2.1], commander: [0, 2.45],
+    champion: [4.15, 2.1], peasant: [3.1, 2.45], captive: [3.7, 2.45],
   }
   assert.deepEqual(
     [...characterRoles()].sort(),

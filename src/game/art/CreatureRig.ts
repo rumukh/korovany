@@ -5,8 +5,10 @@ import { StylizedArtLibrary } from './StylizedArtLibrary.ts'
 import { ART_SURFACE_ATTRIBUTE } from './ArtPresentation.ts'
 import { SURFACE_WEATHER_RESPONSE, bakeWeatherResponse } from './AtmospherePresentation.ts'
 import type { ArtGeometryLease, ArtRenderSourceBinding } from './ArtRenderBinding.ts'
-import { bakeOutlineNormals } from './GeometryKit.ts'
-import { buildCreatureLimbSegment, buildCreatureFoot, type BeastKind, type CharacterVisualLevel } from './CharacterKit.ts'
+import { bakeOutlineNormals, ensureVertexColors } from './GeometryKit.ts'
+import type { BeastKind, CharacterVisualLevel } from './CharacterKit.ts'
+import { animalFoot, animalLimb } from './AnimalKit.ts'
+import { FootStep, MotionBlend, TurnFollow } from './Locomotion.ts'
 import type { VisualQualityPolicy } from '../visualPolicy.ts'
 import type { VisualAllocationReceipt } from '../diagnostics/VisualBudgetAccounting.ts'
 import { disposeOwnedVisualResources } from '../visualLifecycle.ts'
@@ -16,6 +18,7 @@ const CREATURES = new WeakMap<THREE.Object3D, CreaturePresenter>()
 export function creaturePresenter(root: THREE.Object3D): CreaturePresenter | undefined { return CREATURES.get(root) }
 
 export interface CreatureLeg {
+  readonly kind: BeastKind | 'deer' | 'ox'
   readonly upper: THREE.Object3D
   readonly knee: THREE.Object3D
   readonly foot: THREE.Object3D
@@ -35,7 +38,8 @@ export function createCreatureLeg(
   upper.name = name
   const upperLength = length * (kind === 'deer' ? 0.55 : 0.52)
   const lowerLength = length - upperLength
-  const thigh = new THREE.Mesh(build(`creature-upper:${kind}:${length}`, () => buildCreatureLimbSegment(kind, upperLength, true)), material)
+  const key = `${kind}:${front ? 'fore' : 'hind'}`
+  const thigh = new THREE.Mesh(build(`creature-upper:${key}:${length}`, () => animalLimb(kind, upperLength, true, front)), material)
   thigh.name = `${name}-upper`
   upper.add(thigh)
   const knee = new THREE.Group()
@@ -43,22 +47,26 @@ export function createCreatureLeg(
     : name === 'leftLeg' ? 'leftKnee' : name === 'rightLeg' ? 'rightKnee' : `${name}-knee`
   knee.position.y = -upperLength
   upper.add(knee)
-  const shin = new THREE.Mesh(build(`creature-lower:${kind}:${length}`, () => buildCreatureLimbSegment(kind, lowerLength, false)), material)
+  const shin = new THREE.Mesh(build(`creature-lower:${key}:${length}`, () => animalLimb(kind, lowerLength, false, front)), material)
   shin.name = `${name}-lower`
   knee.add(shin)
   const foot = new THREE.Group()
   foot.name = `${name}-foot`
   foot.position.y = -lowerLength
   knee.add(foot)
-  const hoof = new THREE.Mesh(build(`creature-foot:${kind}`, () => buildCreatureFoot(kind)), material)
+  const hoof = new THREE.Mesh(build(`creature-foot:${kind}:${kind === 'troll' && front ? 'hand' : 'foot'}`,
+    () => animalFoot(kind, front)), material)
   hoof.name = `${name}-sole`
   foot.add(hoof)
-  return { upper, knee, foot, upperLength, lowerLength, front, side, supportsWeight: !(kind === 'troll' && front) }
+  return { kind, upper, knee, foot, upperLength, lowerLength, front, side, supportsWeight: !(kind === 'troll' && front) }
 }
 
+// A slow walk separates all four footfalls. A trotting wolf lands diagonally.
+const FORE_PHASE = { bear: 1.17, ox: 1.28, deer: 1.12, wolf: .09, boar: .46, troll: 0 }
+
 /**
- * Batches the production animal's rigid surfaces without replacing its pose hierarchy.
- * Named meshes become bone anchors; the existing creature animator still owns the joints.
+ * Batches the production animal without replacing its pose hierarchy. Named meshes
+ * become bone anchors; the roots of the legs also flex with the flank.
  */
 export class CreaturePresenter {
   readonly root: THREE.Group
@@ -78,10 +86,18 @@ export class CreaturePresenter {
   private readonly contacts = new Map<CharacterContactPart, THREE.Object3D>()
   private readonly normalMatrix = new THREE.Matrix3()
   private readonly world = new THREE.Vector3()
-  private readonly local = new THREE.Vector3()
-  private readonly rest = new THREE.Vector3()
   private readonly inverse = new THREE.Matrix4()
   private readonly footFrame = new TerrainFootFrame()
+  private readonly steps: readonly FootStep[]
+  private readonly turn = new TurnFollow()
+  private readonly body: THREE.Object3D | undefined
+  private readonly neck: THREE.Object3D | undefined
+  private readonly restHeight: number
+  private bodyOffset = 0
+  private gallop = 0
+  private phase: number | undefined
+  private readonly motion = new MotionBlend()
+  private readonly escape = new MotionBlend()
   private readonly height: number
   private disposed = false
 
@@ -90,6 +106,9 @@ export class CreaturePresenter {
     legs: readonly CreatureLeg[] = [], excludedNames: readonly string[] = [],
   ) {
     this.root = root; this.art = art; this.cache = cache; this.key = key; this.legs = legs
+    this.steps = legs.map(() => new FootStep())
+    this.body = root.children.find((child) => child.name === 'body-pivot' || child.name === 'deer-body')
+    this.restHeight = this.body?.position.y ?? 0
     const leftWing = root.getObjectByName('leftWing'), rightWing = root.getObjectByName('rightWing')
     this.wings = leftWing && rightWing ? [leftWing, rightWing] : null
     const leftFoot = root.getObjectByName('leftBirdFoot'), rightFoot = root.getObjectByName('rightBirdFoot')
@@ -112,6 +131,7 @@ export class CreaturePresenter {
     })
     this.base = cache.acquire(key, () => {
       const parts: THREE.BufferGeometry[] = []
+      const torso = originals.findIndex((source) => source.name === 'torso')
       try {
         originals.forEach((source, bone) => {
           const copy = source.geometry.clone()
@@ -122,19 +142,26 @@ export class CreaturePresenter {
             try { geometry = mergeVertices(copy, 1e-5) } finally { copy.dispose() }
           }
           parts.push(geometry)
-          geometry.applyMatrix4(binds[bone])
-          bakeOutlineNormals(geometry)
-          const count = geometry.getAttribute('position').count
-          const color = new Float32Array(count * 3), response = new Float32Array(count * 4)
+          const local = geometry.getAttribute('position')
+          const count = local.count
+          const response = new Float32Array(count * 4)
           const indices = new Uint16Array(count * 4), weights = new Float32Array(count * 4)
-          const rgb = source.material.color
+          ensureVertexColors(geometry, source.material.color)
+          const shoulder = torso >= 0 && legs.some((leg) => leg.supportsWeight && leg.upper === source.parent)
           for (let i = 0; i < count; i++) {
-            color[i * 3] = rgb.r; color[i * 3 + 1] = rgb.g; color[i * 3 + 2] = rgb.b
             response[i * 4] = source.material.roughness; response[i * 4 + 1] = source.material.metalness
             response[i * 4 + 2] = 0.58; response[i * 4 + 3] = 0.12
             indices[i * 4] = bone; weights[i * 4] = 1
+            if (shoulder) {
+              // The upper rings belong to the flank, not to the swinging knee.
+              const blend = THREE.MathUtils.smoothstep(local.getY(i), -.16, .18)
+              indices[i * 4 + 1] = torso
+              weights[i * 4] = 1 - blend
+              weights[i * 4 + 1] = blend
+            }
           }
-          geometry.setAttribute('color', new THREE.BufferAttribute(color, 3))
+          geometry.applyMatrix4(binds[bone])
+          bakeOutlineNormals(geometry)
           geometry.setAttribute(ART_SURFACE_ATTRIBUTE, new THREE.BufferAttribute(response, 4))
           const weather = Object.entries(SURFACE_WEATHER_RESPONSE)
             .find(([surface]) => surface === source.material.userData.stylizedSurfacePreset)?.[1]
@@ -203,6 +230,7 @@ export class CreaturePresenter {
       }
       throw error
     }
+    this.neck = root.getObjectByName('deer-neck')
     this.height = this.base.boundingBox!.max.y - this.base.boundingBox!.min.y
     CREATURES.set(root, this)
   }
@@ -234,59 +262,98 @@ export class CreaturePresenter {
     if (outcome.status === 'committed-with-errors') throw outcome.error
   }
 
-  poseFeet(delta: number, stride: number, sampleHeight: (x: number, z: number) => number): void {
+  poseFeet(
+    delta: number, phase: number, motion: number, sampleHeight: (x: number, z: number) => number,
+    run = 0, foreReach = 0,
+  ): void {
     if (this.disposed) throw new Error('Creature presenter is disposed')
-    this.root.updateWorldMatrix(true, true)
-    for (const leg of this.legs) {
+    const body = this.body
+    if (!body) throw new Error('Creature gait needs a body pivot')
+    this.turn.follow(body, this.root.rotation.y, delta, 14)
+    this.gallop = THREE.MathUtils.damp(this.gallop, run, 4.5, delta)
+    body.position.y = this.restHeight
+    let correction = Infinity
+    let parent: THREE.Object3D | null = null
+    for (let i = 0; i < this.legs.length; i++) {
+      const leg = this.legs[i]
       if (!leg.upper.visible || !leg.supportsWeight) continue
-      const gait = stride * leg.side * (leg.front ? -1 : 1)
-      const bend = 0.12 + Math.max(0, -gait) * 0.8
-      leg.knee.rotation.x = THREE.MathUtils.damp(leg.knee.rotation.x, bend, 14, delta)
+      const step = this.steps[i]
+      const length = leg.upperLength + leg.lowerLength
+      const diagonal = leg.front === (leg.side < 0) ? Math.PI : 0
+      const offset = leg.front ? FORE_PHASE[leg.kind] * (1 - this.gallop) : 0
+      const bound = leg.side > 0 && leg.kind !== 'troll' ? this.gallop * 2.47 : 0
+      step.sample(phase + diagonal + offset - bound, motion, length * .43, length * (.155 + run * .079), run)
+      if (leg.front) {
+        step.forward += foreReach * length * .55
+        step.lift += Math.abs(foreReach) * length * .36
+      }
       if (this.level === 'far') {
+        const bend = (leg.front ? -1 : 1) * (.18 + step.lift * 3)
+        leg.upper.rotation.set(-step.forward / length - bend * .5, 0, 0)
+        leg.knee.rotation.set(bend, 0, 0)
         this.footFrame.reset(leg.foot)
+        leg.foot.rotation.x = -leg.upper.rotation.x - bend
         continue
       }
-      leg.knee.updateWorldMatrix(true, false)
-      this.world.set(0, -leg.lowerLength, 0).applyMatrix4(leg.knee.matrixWorld)
-      const ground = sampleHeight(this.world.x, this.world.z)
-      if (!Number.isFinite(ground)) throw new Error('Creature terrain sample is non-finite')
-      this.world.y += THREE.MathUtils.clamp(ground + Math.max(0, -gait) * 0.1 - this.world.y, -0.16, 0.16)
-      this.inverse.copy(leg.upper.parent!.matrixWorld).invert()
-      this.local.copy(this.world).applyMatrix4(this.inverse).sub(leg.upper.position)
-      const length = this.local.length()
-      const upper = leg.upperLength, lower = leg.lowerLength, scale = leg.upper.scale.y
-      let lo = 0.02, hi = 2.55
-      for (let i = 0; i < 14; i++) {
-        const angle = (lo + hi) * 0.5
-        if (Math.hypot((upper + lower * Math.cos(angle)) * scale, lower * Math.sin(angle)) > length) lo = angle
-        else hi = angle
+      if (parent !== leg.upper.parent) {
+        parent = leg.upper.parent!
+        parent.updateWorldMatrix(true, false)
       }
-      const angle = (lo + hi) * 0.5
-      this.rest.set(0, -(upper + lower * Math.cos(angle)) * scale, -lower * Math.sin(angle)).normalize()
-      leg.upper.quaternion.setFromUnitVectors(this.rest, this.local.normalize())
-      leg.knee.rotation.set(angle, 0, 0, 'XYZ')
-      this.footFrame.apply(leg.foot, this.root, sampleHeight)
+      correction = Math.min(correction, step.project(leg.upper, length, sampleHeight, 0))
+    }
+    if (this.level === 'far') return
+    const offset = correction === Infinity ? 0 : THREE.MathUtils.clamp(
+      correction / this.root.scale.y - .019 - motion * .022, -.21, .12)
+    this.bodyOffset = THREE.MathUtils.damp(this.bodyOffset, offset, 22, delta)
+    body.position.y += this.bodyOffset
+    parent = null
+    for (let i = 0; i < this.legs.length; i++) {
+      const leg = this.legs[i]
+      if (!leg.upper.visible || !leg.supportsWeight) continue
+      if (parent !== leg.upper.parent) {
+        parent = leg.upper.parent!
+        parent.updateWorldMatrix(true, false)
+        this.inverse.copy(parent.matrixWorld).invert()
+      }
+      this.steps[i].fit(leg.upper, leg.knee, leg.upperLength, leg.lowerLength, this.inverse, leg.front ? -1 : 1)
+      this.footFrame.apply(leg.foot, body, sampleHeight)
     }
   }
 
-  poseWildlife(time: number, panic: boolean, delta: number, sampleHeight: (x: number, z: number) => number): void {
+  poseWildlife(
+    time: number, panic: boolean, delta: number, travelled: number, sampleHeight: (x: number, z: number) => number,
+  ): void {
     if (this.disposed) throw new Error('Creature presenter is disposed')
+    this.phase ??= time
+    const escape = this.escape.advance(panic ? 1 : 0, delta)
     if (this.wings) {
-      const flap = Math.sin(time * (panic ? 26 : 3)) * (panic ? 0.9 : 0.1)
-      this.wings[0].rotation.z = -flap
-      this.wings[1].rotation.z = flap
-      this.wings[0].rotation.x = this.wings[1].rotation.x = panic ? -0.12 : 0.06
+      if (!this.body) throw new Error('Flight needs a body pivot')
+      this.turn.follow(this.body, this.root.rotation.y, delta, 19)
+      this.phase += delta * (3 + 22 * escape)
+      const flap = Math.sin(this.phase) * (.032 + .81 * escape)
+      for (let side = 0; side < 2; side++) {
+        const sign = side === 0 ? -1 : 1
+        const wing = this.wings[side]
+        wing.rotation.set(-.12 * escape, sign * (1 - escape) * 1.19, sign * flap, 'YXZ')
+        wing.scale.x = .61 + .39 * escape
+      }
       for (const foot of this.perchFeet) {
         this.footFrame.reset(foot)
-        foot.position.y = panic ? 0.07 : 0
-        foot.rotation.x = panic ? -0.8 : 0
-        if (!panic && this.level !== 'far') this.footFrame.apply(foot, this.root, sampleHeight)
+        foot.position.y = .07 * escape
+        foot.rotation.x = -.8 * escape
+        if (escape === 0 && this.level !== 'far') this.footFrame.apply(foot, this.body, sampleHeight)
       }
       return
     }
-    const stride = Math.sin(time * (panic ? 12 : 2.4)) * (panic ? 0.55 : 0.12)
-    for (const leg of this.legs) leg.upper.rotation.x = stride * leg.side * (leg.front ? -1 : 1)
-    this.poseFeet(delta, stride, sampleHeight)
+    this.phase += Math.min(travelled * 2.65, delta * 14)
+    const motion = this.motion.advance(delta > 0 ? Math.min(1, travelled / delta) : 0, delta)
+    if (this.neck) {
+      const grazing = THREE.MathUtils.smoothstep(Math.sin(time * 1.17), -.6, .85) * (1 - motion * .78)
+      this.neck.rotation.x = THREE.MathUtils.damp(this.neck.rotation.x,
+        (.12 + grazing * 1.53) * (1 - escape) + escape * .35, 7, delta)
+      this.neck.rotation.y = Math.sin(time * 1.45) * .17 * (1 - escape)
+    }
+    this.poseFeet(delta, this.phase, motion, sampleHeight, escape)
   }
 
   updateLod(camera: THREE.PerspectiveCamera, policy: VisualQualityPolicy): void {

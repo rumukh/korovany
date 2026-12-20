@@ -967,8 +967,8 @@ export function buildCharacterSkeleton(p: CharacterProportions): CharacterSkelet
  *
  * Damp `lookYaw` *before* calling this, never the result. A frame change is not a
  * motion: damping the converted angle leaves the head chasing the chest's gait twist
- * a fraction of a second late, which measures as 2.0° of wobble at a soldier's real
- * 4.00 Hz cadence.
+ * a fraction of a second late, which measures as 2.84° of wobble at a soldier's
+ * 1.44 Hz cadence.
  */
 export function solveHeadYaw(
   chestX: number,
@@ -2861,8 +2861,9 @@ export function buildHeroCape(faction: CharacterFaction): THREE.BufferGeometry {
     const hem = faction === 'villain' ? .13 * Math.abs(Math.sin(u * 11)) : faction === 'elf' ? side * .32 : side * .1
     positions.push(
       u * (.36 + .18 * t) + .075 * t * t,
-      .065 - 1.39 * t + hem * t ** 5,
-      -.36 - .31 * t + .18 * u * u + wave * (.018 + .041 * t) - lift,
+      .037 - 1.39 * t + hem * t ** 5,
+      -.291 - .105 * THREE.MathUtils.smoothstep(t, 0, .27) - .133 * t * t +
+        .116 * u * u + wave * (.013 + .039 * t) - lift,
     )
     tint.setHex(color).multiplyScalar(color === cloth ? .82 - wave * .21 - t * .23 : 1)
     colors.push(tint.r, tint.g, tint.b)
@@ -2870,6 +2871,9 @@ export function buildHeroCape(faction: CharacterFaction): THREE.BufferGeometry {
   const panel = (l: number, r: number, top: number, bottom: number, color: number) => {
     point(l, top, color, 0); point(r, top, color, 0); point(l, bottom, color, 0)
     point(l, bottom, color, 0); point(r, top, color, 0); point(r, bottom, color, 0)
+    // The inside shows between the shoulders and when the hem swings out.
+    point(l, top, cloth, -.008); point(l, bottom, cloth, -.008); point(r, top, cloth, -.008)
+    point(l, bottom, cloth, -.008); point(r, bottom, cloth, -.008); point(r, top, cloth, -.008)
   }
   const rows = [0, .05, .17, .33, .5, .66, .8, .9, .927, .962, 1]
   for (let i = 0; i < 22; i++) for (let j = 0; j < rows.length - 1; j++) {
@@ -2954,7 +2958,7 @@ export function buildOffhand(kind: OffhandKind): THREE.BufferGeometry {
     )
     const rib = block(
       { width: 0.08, height: 1.14, depth: 0.05 },
-      { position: { x: 0, y: 0, z: 0.06 } },
+      { position: { x: 0, y: 0, z: 0.078 } },
     )
     const straps = mirroredPair((side) =>
       block(
@@ -5238,7 +5242,7 @@ export const WAGON_RIG = {
 export type CharacterVisualLevel = 'hero' | 'near' | 'mid' | 'far'
 export type CharacterPhysicalSurface = 'skin' | 'hair' | 'cloth' | 'leather' | 'bone' | 'metal' | 'dark'
 
-export const CHARACTER_ART_REVISION = 'character-heraldry-3'
+export const CHARACTER_ART_REVISION = 'character-field-dress-4'
 export const CHARACTER_PHYSICAL_PALETTE = {
   skin: [0xd6a582, 0xb98161, 0x956749, 0x684a39],
   hair: [0x594536, 0x997747, 0x302b29, 0x655b52],
@@ -5257,11 +5261,12 @@ export function illustratedCharacterPlan(plan: CharacterPlan): CharacterPlan {
     ...plan,
     proportions: {
       ...p,
-      headY: p.shoulderY + 0.27,
+      headY: p.shoulderY + (heavy ? .32 : .335),
       headScale: heavy ? 0.9 : plan.faction === 'elf' ? 0.78 : plan.faction === 'guard' ? 0.82 : 0.85,
       chestWidth,
       chestDepth: p.chestDepth * 0.82,
-      shoulderX: chestWidth * 0.58,
+      shoulderX: chestWidth * 0.55,
+      hipX: p.hipX * .68,
       waistScale: heavy ? 0.87 : 0.76,
       armSplay: Math.min(p.armSplay, 0.1),
       lean: plan.faction === 'villain' ? Math.min(p.lean, 0.1) : p.lean,
@@ -5275,12 +5280,12 @@ export function buildIllustratedHead(faction: CharacterFaction, level: Character
   const wide = faction === 'guard' ? 1.04 : faction === 'villain' ? 1.07 : 0.94
   // [height, half width, face depth, occipital depth]. The eye line is below the vault.
   const allRings = [
-    [-0.24, 0.07, 0.12, 0.08],
-    [-0.205, 0.12, 0.155, 0.105],
-    [-0.15, 0.16, 0.15, 0.155],
-    [-0.075, 0.182, 0.158, 0.185],
-    [0, 0.188, 0.17, 0.2],
-    [0.06, 0.185, 0.148, 0.202],
+    [-0.24, 0.051, 0.119, 0.038],
+    [-0.205, 0.089, 0.146, 0.069],
+    [-0.15, 0.137, 0.147, 0.125],
+    [-0.075, 0.151, 0.16, 0.166],
+    [0, 0.178, 0.166, 0.188],
+    [0.06, 0.176, 0.145, 0.202],
     [0.11, 0.186, 0.177, 0.197],
     [0.18, 0.175, 0.172, 0.186],
     [0.235, 0.145, 0.14, 0.155],
@@ -5297,8 +5302,8 @@ export function buildIllustratedHead(faction: CharacterFaction, level: Character
       const s = Math.sin(a)
       const c = Math.cos(a)
       // Flatten the central face, keeping temples round. A sphere cannot form these planes.
-      const facialPlane = c > 0 ? Math.pow(c, 0.43) : c
-      const cheek = c > 0 && y >= -0.075 && y <= 0 ? Math.abs(s) * c * 0.025 : 0
+      const facialPlane = c > 0 ? Math.pow(c, 0.56) : c
+      const cheek = c > 0 && y === 0 ? Math.abs(s) * c * .026 : 0
       positions.push(s * width * wide, y, facialPlane * (c > 0 ? front : back) + cheek)
     }
   }
@@ -5321,29 +5326,29 @@ export function buildIllustratedHead(faction: CharacterFaction, level: Character
   skull.setIndex(indices)
   skull.computeVertexNormals()
   const nose = loft({
-    profile: rectProfile(0.065, 0.065, 0.012),
+    profile: polygonProfile(.034, 8),
     sections: [
-      { y: -0.045, scaleX: 0.88, scaleZ: 0.85, offsetZ: 0.213 },
-      { y: -0.015, scaleX: 1.14, scaleZ: 1.16, offsetZ: 0.227 },
-      { y: 0.045, scaleX: 0.57, scaleZ: 0.7, offsetZ: 0.197 },
-      { y: 0.115, scaleX: 0.45, scaleZ: 0.32, offsetZ: 0.173 },
+      { y: -.052, scaleX: .63, scaleZ: .8, offsetZ: .171 },
+      { y: -.024, scaleX: .98, scaleZ: 1.34, offsetZ: .19 },
+      { y: .046, scaleX: .54, scaleZ: .93, offsetZ: .171 },
+      { y: .112, scaleX: .68, scaleZ: .46, offsetZ: .157 },
     ],
     name: 'nasal-bridge',
   })
   const parts = [skull, nose,
     loft({
-      profile: polygonProfile(0.082, level === 'hero' || level === 'near' ? 10 : 6),
-      sections: [{ y: -0.34, scaleX: 1.14, scaleZ: 1.05 }, { y: -0.15, scaleX: 0.94, scaleZ: 0.96 }],
+      profile: polygonProfile(0.098, level === 'hero' || level === 'near' ? 10 : 6),
+      sections: [{ y: -.396, scaleX: 1.3, scaleZ: 1.22, offsetZ: -.037 }, { y: -.12, scaleX: .96, scaleZ: 1, offsetZ: -.027 }],
       name: 'neck',
     }),
   ]
   for (const side of [-1, 1]) {
     const ear = plate(
       [
-        { x: 0, y: -0.065 }, { x: 0.046, y: -0.049 },
-        { x: faction === 'elf' ? 0.13 : 0.061, y: faction === 'elf' ? 0.09 : 0.052 },
-        { x: 0.025, y: 0.081 }, { x: -0.005, y: 0.04 },
-      ], 0.022, { position: { x: 0.172 * wide, y: 0.015, z: -0.015 }, rotation: { x: 0, y: -0.25, z: 0 } },
+        { x: -.013, y: -.075 }, { x: .038, y: -.055 },
+        { x: faction === 'elf' ? .174 : .057, y: faction === 'elf' ? .125 : .047 },
+        { x: .021, y: .068 }, { x: -.012, y: .026 },
+      ], .035, { position: { x: .164 * wide, y: .014, z: -.018 }, rotation: { x: -.23, y: .29, z: 0 } },
       level === 'hero' || level === 'near' ? 0.004 : 0,
     )
     parts.push(side < 0 ? mirrorX(ear) : ear)
@@ -5377,30 +5382,39 @@ export function buildIllustratedFace(level: CharacterVisualLevel, frontOnly = fa
   const parts: THREE.BufferGeometry[] = []
   const coarse = level === 'mid' || level === 'far'
   for (const side of [-1, 1]) {
-    parts.push(block({ width: 0.073, height: 0.022, depth: 0.027, bevel: coarse ? 0 : 0.006 },
-      { position: { x: side * 0.087, y: 0.058, z: 0.163 }, rotation: { x: 0, y: side * 0.12, z: side * 0.07 } }))
+    parts.push(plate([
+      { x: -.044, y: .002 }, { x: -.025, y: -.011 }, { x: 0, y: -.015 }, { x: .025, y: -.011 },
+      { x: .044, y: .002 }, { x: .021, y: .016 }, { x: 0, y: .021 }, { x: -.021, y: .016 },
+    ].filter((_, i) => !coarse || i % 2 === 0), .008,
+    { position: { x: side * .08, y: .05, z: .156 }, rotation: { x: 0, y: side * .21, z: side * .09 } }, 0))
     if (level === 'hero' || level === 'near') {
-      parts.push(block({ width: 0.081, height: 0.014, depth: 0.022 },
-        { position: { x: side * 0.087, y: 0.099, z: 0.176 }, rotation: { x: 0, y: side * 0.12, z: -side * 0.07 } }))
+      parts.push(plate([
+        { x: side * -.049, y: -.005 }, { x: side * -.007, y: .001 },
+        { x: side * .052, y: -.003 }, { x: side * .017, y: .012 }, { x: side * -.041, y: .009 },
+      ], .011, { position: { x: side * .081, y: .092, z: .166 }, rotation: { x: 0, y: side * .21, z: side * .15 } }, 0))
       parts.push(block({ width: 0.016, height: 0.009, depth: 0.009 },
-        { position: { x: side * 0.027, y: -0.04, z: 0.234 } }))
+        { position: { x: side * .022, y: -.039, z: .203 } }))
     }
   }
-  parts.push(block({ width: 0.084, height: 0.009, depth: 0.015 },
-    { position: { x: 0, y: -0.107, z: 0.151 } }))
+  parts.push(coarse ? block({ width: .084, height: .009, depth: .015 },
+    { position: { x: 0, y: -.107, z: .155 } }) : plate([
+      { x: -.048, y: -.002 }, { x: .008, y: -.008 }, { x: .048, y: 0 }, { x: -.014, y: .004 },
+    ], .011, { position: { x: 0, y: -.106, z: .155 } }, 0))
   return facialFront(finish(parts, `illustrated-face:${level}`), frontOnly)
 }
 
 export function buildIllustratedEyes(
   iris: boolean, level: CharacterVisualLevel = 'near', frontOnly = false,
 ): THREE.BufferGeometry {
-  return facialFront(finish(mirroredPair((side) => iris
-    ? block({ width: 0.016, height: 0.017, depth: 0.005, bevel: level === 'mid' || level === 'far' ? 0 : 0.004 },
-      { position: { x: side * 0.086, y: 0.058, z: 0.183 } })
-    : plate([
-      { x: -0.03, y: 0 }, { x: -0.013, y: -0.007 }, { x: 0.015, y: -0.006 },
-      { x: 0.03, y: 0.002 }, { x: 0.009, y: 0.009 }, { x: -0.014, y: 0.008 },
-    ], 0.005, { position: { x: side * 0.087, y: 0.058, z: 0.177 } }, 0)),
+  return facialFront(finish(mirroredPair((side) => {
+    if (!iris) return plate([
+      { x: -.037, y: 0 }, { x: -.013, y: -.01 }, { x: .015, y: -.01 },
+      { x: .037, y: .002 }, { x: .012, y: .012 }, { x: -.014, y: .011 },
+    ], .005, { position: { x: side * .08, y: .05, z: .163 }, rotation: { x: 0, y: side * .21, z: side * .09 } }, 0)
+    const position = { x: side * .078, y: .052, z: .17 }
+    if (level === 'mid' || level === 'far') return block({ width: .019, height: .024, depth: .005 }, { position })
+    return plate(polygonProfile(.012, 6), .005, { position, scale: { x: .91, y: 1.12, z: 1 } }, 0)
+  }),
   iris ? 'iris' : 'sclera'), frontOnly)
 }
 
@@ -5413,10 +5427,10 @@ function openHeadCover(ragged: boolean, level: CharacterVisualLevel): THREE.Buff
   ] as const
   const positions: number[] = []
   const indices: number[] = []
-  const gap = 0.85
   const count = ringData.length * (segments + 1)
   for (const thickness of [0, -0.022]) {
     for (const [y, rx, rz] of ringData) {
+      const gap = .85 - .81 * THREE.MathUtils.smoothstep(y, .09, .37)
       for (let s = 0; s <= segments; s++) {
         const angle = gap + (Math.PI * 2 - gap * 2) * s / segments
         positions.push(
@@ -5499,15 +5513,35 @@ export function buildIllustratedHeadgear(
   }
   // Keep the recognizable guard brim, nasal bar and officer crest, fitted to the new skull.
   return transformed(buildHeadgear(kind, compact), {
-    scale: { x: 0.57, y: 0.62, z: 0.59 }, position: { x: 0, y: 0.09, z: -0.006 },
+    scale: { x: 0.57, y: 0.62, z: 0.59 }, position: { x: 0, y: kind === 'cap' ? .155 : .09, z: -.006 },
   })
 }
 
-export function buildIllustratedHair(kind: HairKind): THREE.BufferGeometry {
-  // The hair cap is behind the hairline; it must not replace forehead or eyes.
-  return transformed(buildHair(kind), {
-    scale: { x: 0.57, y: 0.62, z: 0.59 }, position: { x: 0, y: 0.025, z: -0.032 },
-  })
+export function buildIllustratedHair(kind: HairKind, headgear: HeadgearKind = 'none'): THREE.BufferGeometry {
+  const hood = headgear === 'hood' || headgear === 'ragHood'
+  const covered = hood || !['none', 'strap', 'circlet', 'crown', 'boneMask'].includes(headgear)
+  const long = kind === 'long'
+  const sections: LoftSection[] = [
+    { y: long ? -.355 : -.156, scaleX: long ? .151 : .116, scaleZ: .052, offsetZ: hood ? -.123 : -.148 },
+    { y: -.032, scaleX: .174, scaleZ: .135, offsetZ: -.076 },
+    { y: .119, scaleX: .202, scaleZ: .17, offsetZ: -.043 },
+  ]
+  if (!covered || hood) sections.push({ y: .222, scaleX: .181, scaleZ: .198, offsetZ: -.005 })
+  sections.push({ y: covered && !hood ? .18 : .316, scaleX: .089, scaleZ: .081, offsetZ: -.031 })
+  const parts = [loft({ profile: polygonProfile(1, 8), sections, smooth: true })]
+  if (!covered && kind === 'topknot') {
+    parts.push(loft({ profile: polygonProfile(.074, 6), sections: [
+      { y: .265, scaleX: .61, offsetZ: -.072 }, { y: .35, offsetZ: -.103 },
+      { y: .422, scaleX: .43, offsetZ: -.137 },
+    ] }))
+  }
+  if (!covered && (long || kind === 'ragged')) {
+    for (const side of [-1, 1]) parts.push(tubeAlongPoints([
+      { x: side * .11, y: .245, z: .088 }, { x: side * .18, y: .12, z: .061 },
+      { x: side * .164, y: long ? -.24 : -.081, z: .057 },
+    ], { radius: (t) => .042 * (1 - .88 * t), radialSegments: 4, tubularSegments: 3, capEnd: true }))
+  }
+  return finish(parts, `fitted-hair:${kind}`)
 }
 
 export function buildIllustratedHorns(): THREE.BufferGeometry {

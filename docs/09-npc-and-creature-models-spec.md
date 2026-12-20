@@ -123,7 +123,7 @@ no new dependencies.
   of gaze error uncorrected, **20.30°** with the obvious scalar `lookYaw - chestYaw`
   (which is *worse than nothing* in 3.90% of them), exact solved, and **9.71°** if the solve is denied the head's own pitch. Every one of those four figures is computed by the committed sweep and pinned to a hundredth of a degree, because the previous three sets were measured by hand under mutation and all three were wrong by the time they were read. Damp the
   tracking in body space and convert instantaneously — a frame change is not a motion,
-  and damping the converted angle costs 2.0° of wobble at the gait's real 4.00 Hz.
+  and damping the converted angle costs 2.84° of wobble at the soldier's 1.44 Hz gait.
   Correspondingly, **do not test a rig without posing it** — every assertion that
   reads a body at rest is blind to this whole class — and **do not test position
   without testing orientation**: the gaze defect passed a rigidity test that measured
@@ -2261,12 +2261,11 @@ no new dependencies.
   nothing.** The wobble test's anti-degeneracy guard — "the rejected rule must be
   worse than 2°" — was chosen against a gait model that ran 3.7× too slow, because
   `actorGaitCadence` returns radians per *metre travelled* and the test read it as
-  radians per second. `updateActors` does `gaitPhase += travelled * cadence`, so a
-  soldier at 3.7 m/s oscillates at 25.16 rad/s, not 6.8. Under the real physics the
-  rejected rule produces **1.997°**: the guard had negative margin and was one
-  rounding from passing vacuously. The discipline of asserting that the rejected
-  alternative *fails* was right; the number was fiction. Guards of that kind should
-  be expressed against the bound they protect — "the rejected rule must fail the
+  radians per second. At the original 6.8 rad/m a soldier at 3.7 m/s oscillated
+  at 25.16 rad/s. The rejected rule then produced **1.997°**: the guard had
+  negative margin and was one rounding from passing vacuously. Asserting that
+  the rejected alternative *fails* was right; the number was fiction. Express
+  the guard against the bound it protects — "the rejected rule must fail the
   bound the shipped rule passes" — so the two cannot drift apart.
 - **Validate a conversion under the conditions that break it, not the ones that
   suit it.** Every early gaze measurement held the chest's pitch and roll near zero,
@@ -2664,7 +2663,9 @@ faction and role draw from one set of buffers and one set of materials.
 
 ### 5.8 Animation
 
-All procedural, all allocation-free, all driven from the existing `CharacterPose`.
+The pose pass is procedural. `CharacterPose` carries the action and stride;
+the enhanced presenters also read gait phase, actual travel and frame time.
+See [motion and ground contact](gfx-03-character-rendering.md#motion-and-ground-contact).
 
 - **Weapon tracking.** `animateCharacter` computes the main hand's local position from
   the arm pivot's own rotation — `hand = armPivot + R(armRot)·(0, −armLength, 0)`,
@@ -2684,8 +2685,8 @@ All procedural, all allocation-free, all driven from the existing `CharacterPose
   already correct for them.
 - **Idle.** Breathing (kept), weight shift (kept), plus a slow shoulder counter-rotation,
   head micro-drift and a per-actor phase so a squad is not a chorus line.
-- **Cloak.** `cloak-pivot` lags the torso's yaw and pitches back with speed. One damped
-  angle per actor per frame.
+- **Cloak.** `cloak-pivot` pitches back with speed. On High the player's hem
+  also bends at two independently phased joints, including the embroidery.
 - **Hit and death.** The flinch now also folds the elbows and drops the head; the death
   poses reach the knees so a body collapses instead of tipping like a plank.
 - **Beasts.** Front limbs answer to `leftArm`/`rightArm` and hind limbs to
